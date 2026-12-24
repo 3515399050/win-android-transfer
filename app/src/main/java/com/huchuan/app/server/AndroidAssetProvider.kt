@@ -1,0 +1,34 @@
+package com.huchuan.app.server
+
+import android.content.Context
+import java.io.IOException
+
+class AndroidAssetProvider(
+    private val context: Context,
+    private val rootDir: String = "web",
+) : StaticAssetProvider {
+    private val mimeTypes = mapOf(
+        "html" to "text/html; charset=utf-8",
+        "css" to "text/css; charset=utf-8",
+        "js" to "application/javascript; charset=utf-8",
+        "mjs" to "application/javascript; charset=utf-8",
+        "json" to "application/json; charset=utf-8",
+        "svg" to "image/svg+xml",
+        "png" to "image/png",
+        "ico" to "image/x-icon",
+    )
+
+    override fun load(relativePath: String): StaticAsset? {
+        val clean = relativePath.trimStart('/')
+        if (clean.contains("..") || clean.contains('\\')) return null
+        val assetPath = "$rootDir/$clean"
+        return try {
+            val bytes = context.assets.open(assetPath).use { it.readBytes() }
+            val ext = clean.substringAfterLast('.', "").lowercase()
+            val contentType = mimeTypes[ext] ?: "application/octet-stream"
+            StaticAsset(bytes = bytes, contentType = contentType)
+        } catch (_: IOException) {
+            null
+        }
+    }
+}
