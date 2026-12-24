@@ -3,11 +3,23 @@ package com.huchuan.app.remote
 import android.content.Context
 import com.huchuan.app.core.FileRecord
 import com.huchuan.app.service.ServiceStateHolder
+import com.huchuan.app.service.TransferForegroundService
 import com.huchuan.app.storage.MediaStoreFileSinkFactory
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import java.util.concurrent.atomic.AtomicLong
 
 data class RemoteUiState(
@@ -38,6 +50,7 @@ object RemoteSessionManager {
     private var currentIceServers: List<IceServerDto> = emptyList()
 
     private val sessionGen = AtomicLong(0L)
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     fun loadSavedServerUrl(context: Context): String {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -128,6 +141,143 @@ object RemoteSessionManager {
         )
         signalingClient = client
         client.connectAndCreateRoom(normalizedWs, ServiceStateHolder.store.deviceName)
+    }
+
+    fun joinByQr(context: Context, rawServerUrl: String, roomCode: String, preferLan: Boolean) {
+        stop()
+        val trimmed = rawServerUrl.trim()
+        val normalizedWs = runCatching { RemoteProtocol.normalizeServerWsUrl(trimmed) }
+            .getOrElse {
+                _state.value = _state.value.copy(
+                    active = false,
+                    error = it.message ?: "二维码里的服务器地址无效",
+                )
+                return
+            }
+
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_SERVER_URL, trimmed)
+            .apply()
+
+        val appCtx = context.applicationContext
+        if (preferLan && !ServiceStateHolder.serverState.value.running) {
+            TransferForegroundService.start(appCtx)
+        }
+
+        _state.value = RemoteUiState(
+            active = true,
+            serverUrl = trimmed,
+            roomCode = roomCode,
+            statusLabel = "正在连接电脑...",
+        )
+
+        val myGen = sessionGen.incrementAndGet()
+        val client = SignalingClient(
+            object : SignalingListener {
+                override fun onRoomCreated(roomCode: String, iceServers: List<IceServerDto>) {}
+
+                override fun onJoined(roomCode: String, iceServers: List<IceServerDto>) {
+                    if (sessionGen.get() != myGen) return
+                    currentIceServers = iceServers
+                    val targetRoom = roomCode.ifBlank { _state.value.roomCode }
+                    _state.value = _state.value.copy(
+                        active = true,
+                        roomCode = targetRoom,
+                        statusLabel = if (preferLan) "正在准备局域网直连..." else "正在建立 P2P 连接...",
+                        error = null,
+                    )
+                    if (preferLan) {
+                        sendLanOfferAsync(myGen, targetRoom)
+                    } else {
+                        val session = ensurePeerSession(appCtx, targetRoom)
+                        session.startOffer(currentIceServers, "Windows 浏览器")
+                    }
+                }
+
+                override fun onPeerJoined(deviceName: String) {}
+
+                override fun onSignal(payload: JsonElement) {
+                    if (sessionGen.get() != myGen) return
+                    val signalType = runCatching { payload.jsonObject["type"]?.jsonPrimitive?.content }.getOrNull()
+                    if (signalType == "request_webrtc") {
+                        val targetRoom = _state.value.roomCode
+                        val session = ensurePeerSession(appCtx, targetRoom)
+                        session.startOffer(currentIceServers, "Windows 浏览器")
+                        return
+                    }
+                    peerSession?.handleSignal(payload)
+                }
+
+                override fun onPeerLeft() {
+                    if (sessionGen.get() != myGen) return
+                    peerSession?.closePeer()
+                    _state.value = _state.value.copy(
+                        connected = false,
+                        peerName = null,
+                        statusLabel = "电脑已离开",
+                    )
+                }
+
+                override fun onError(message: String) {
+                    if (sessionGen.get() != myGen) return
+                    _state.value = _state.value.copy(error = message)
+                }
+
+                override fun onClosed(reason: String) {
+                    if (sessionGen.get() != myGen) return
+                    if (_state.value.active && !_state.value.connected && !_state.value.statusLabel.contains("浏览器")) {
+                        _state.value = _state.value.copy(
+                            active = false,
+                            statusLabel = reason,
+                        )
+                    }
+                }
+            },
+        )
+        signalingClient = client
+        client.connectAndJoinRoom(normalizedWs, roomCode, ServiceStateHolder.store.deviceName)
+    }
+
+    private fun sendLanOfferAsync(myGen: Long, roomCode: String) {
+        ioScope.launch {
+            var server = ServiceStateHolder.serverState.value
+            repeat(50) { attempt ->
+                if (sessionGen.get() != myGen) return@launch
+                if (server.running && server.candidateIps.isNotEmpty()) return@repeat
+                if (attempt == 15 && server.running && server.candidateIps.isEmpty()) {
+                    ServiceStateHolder.refreshIps()
+                }
+                delay(100L)
+                server = ServiceStateHolder.serverState.value
+            }
+            if (sessionGen.get() != myGen) return@launch
+
+            val urls = if (server.running) {
+                server.candidateIps.map { ip -> server.buildUrl(ip, includeToken = true) }
+            } else {
+                emptyList()
+            }
+            val payload = buildJsonObject {
+                put("type", "lan_offer")
+                put("port", server.port)
+                put("deviceName", ServiceStateHolder.store.deviceName)
+                put(
+                    "urls",
+                    buildJsonArray {
+                        urls.forEach { url -> add(JsonPrimitive(url)) }
+                    },
+                )
+            }
+            signalingClient?.sendSignal(roomCode, payload)
+            _state.value = _state.value.copy(
+                statusLabel = if (urls.isNotEmpty()) {
+                    "已发送局域网地址，请在电脑浏览器查看"
+                } else {
+                    "未获取到局域网地址，正等待电脑切换 P2P"
+                },
+            )
+        }
     }
 
     private fun ensurePeerSession(appCtx: Context, roomCode: String): WebRtcPeerSession {

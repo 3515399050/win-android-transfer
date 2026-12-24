@@ -16,10 +16,13 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.lifecycleScope
 import com.huchuan.app.core.Direction
+import com.huchuan.app.remote.QrScanParser
 import com.huchuan.app.remote.RemoteSessionManager
+import com.huchuan.app.remote.ScannedQrTarget
 import com.huchuan.app.service.ServiceStateHolder
 import com.huchuan.app.service.TransferForegroundService
 import com.huchuan.app.storage.AndroidOutgoingFileReader
+import com.huchuan.app.ui.QrScannerDialog
 import com.huchuan.app.ui.TransferScreen
 import com.huchuan.app.ui.TransferTheme
 import kotlinx.coroutines.Dispatchers
@@ -29,6 +32,18 @@ import kotlinx.coroutines.withContext
 class MainActivity : ComponentActivity() {
     private val isPreparingFiles = mutableStateOf(false)
     private val errorBanner = mutableStateOf<String?>(null)
+    private val showQrScanner = mutableStateOf(false)
+    private var pendingScanPreferLan = true
+
+    private val cameraPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            showQrScanner.value = true
+        } else {
+            errorBanner.value = "需要相机权限才能扫码连接电脑"
+        }
+    }
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -64,6 +79,7 @@ class MainActivity : ComponentActivity() {
                     onRefreshIp = { ServiceStateHolder.refreshIps() },
                     onStartRemote = { url -> RemoteSessionManager.start(this, url) },
                     onStopRemote = { RemoteSessionManager.stop() },
+                    onScanQrClick = { preferLan -> openQrScanner(preferLan) },
                     onPickFiles = { filePickerLauncher.launch(arrayOf("*/*")) },
                     onSendText = { text ->
                         errorBanner.value = null
@@ -74,6 +90,45 @@ class MainActivity : ComponentActivity() {
                     },
                     onCancelTransfer = { id -> ServiceStateHolder.store.cancelTransfer(id) },
                 )
+                if (showQrScanner.value) {
+                    QrScannerDialog(
+                        lifecycleOwner = this@MainActivity,
+                        onQrScanned = { raw -> handleScannedQr(raw) },
+                        onDismiss = { showQrScanner.value = false },
+                    )
+                }
+            }
+        }
+    }
+
+    private fun openQrScanner(preferLan: Boolean) {
+        errorBanner.value = null
+        pendingScanPreferLan = preferLan
+        val granted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.CAMERA,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            showQrScanner.value = true
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    private fun handleScannedQr(raw: String) {
+        showQrScanner.value = false
+        when (val parsed = QrScanParser.parse(raw)) {
+            is ScannedQrTarget.SignalingRoom -> {
+                errorBanner.value = null
+                RemoteSessionManager.joinByQr(
+                    context = this,
+                    rawServerUrl = parsed.serverUrl,
+                    roomCode = parsed.roomCode,
+                    preferLan = pendingScanPreferLan,
+                )
+            }
+            is ScannedQrTarget.Invalid -> {
+                errorBanner.value = parsed.reason
             }
         }
     }

@@ -16,6 +16,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -55,6 +56,7 @@ fun TransferScreen(
     onRefreshIp: () -> Unit,
     onStartRemote: (String) -> Unit,
     onStopRemote: () -> Unit,
+    onScanQrClick: (preferLan: Boolean) -> Unit,
     onPickFiles: () -> Unit,
     onSendText: (String) -> Unit,
     onCancelTransfer: (String) -> Unit,
@@ -117,17 +119,41 @@ fun TransferScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = mode == TransferMode.LAN,
-                        onClick = { mode = TransferMode.LAN },
-                        label = { Text("局域网直连") },
-                    )
-                    FilterChip(
-                        selected = mode == TransferMode.REMOTE,
-                        onClick = { mode = TransferMode.REMOTE },
-                        label = { Text("跨网 P2P") },
-                    )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = mode == TransferMode.LAN,
+                            onClick = { mode = TransferMode.LAN },
+                            label = { Text("局域网直连") },
+                        )
+                        FilterChip(
+                            selected = mode == TransferMode.REMOTE,
+                            onClick = { mode = TransferMode.REMOTE },
+                            label = { Text("跨网 P2P") },
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { onScanQrClick(mode == TransferMode.LAN) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("扫码连接电脑（优先局域网直连）")
+                    }
+                }
+            }
+
+            if (mode == TransferMode.LAN && remoteState.active) {
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            remoteState.error ?: remoteState.statusLabel,
+                            modifier = Modifier.padding(12.dp),
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
                 }
             }
 

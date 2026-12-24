@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import {
   applyWsEvent,
+  computeFastFileSha256,
   computeFileSha256,
   directionText,
   extractTokenFromSearch,
@@ -84,6 +85,21 @@ test("computeFileSha256 skips oversized files and hashes normal files", async ()
   const fakeFile = { size: buf.length, arrayBuffer: async () => buf };
   assert.equal(await computeFileSha256(fakeFile, 1024), expected);
   assert.equal(await computeFileSha256({ size: 2048, arrayBuffer: async () => buf }, 1024), null);
+});
+
+test("computeFastFileSha256 skips hashing when crypto.subtle is unavailable", async () => {
+  const buf = Buffer.from("fast-check", "utf8");
+  const expected = crypto.createHash("sha256").update(buf).digest("hex");
+  const fakeFile = { size: buf.length, arrayBuffer: async () => buf };
+  assert.equal(await computeFastFileSha256(fakeFile, 1024), expected);
+
+  const originalCrypto = globalThis.crypto;
+  Object.defineProperty(globalThis, "crypto", { value: undefined, configurable: true });
+  try {
+    assert.equal(await computeFastFileSha256(fakeFile, 1024), null);
+  } finally {
+    Object.defineProperty(globalThis, "crypto", { value: originalCrypto, configurable: true });
+  }
 });
 
 test("makeTransferId produces unique non-empty ids", () => {

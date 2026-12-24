@@ -8,6 +8,7 @@ import com.huchuan.app.core.TransferSessionStore
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.request.options
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
@@ -97,6 +98,16 @@ class TransferServerTest {
             assertTrue(indexRes.bodyAsText().contains("win-Android互传"))
 
             assertEquals(HttpStatusCode.Unauthorized, client.get("/api/state").status)
+
+            val pingOpt = client.options("/api/ping")
+            assertEquals(HttpStatusCode.NoContent, pingOpt.status)
+            assertEquals("true", pingOpt.headers["Access-Control-Allow-Private-Network"])
+
+            val pingRes = client.get("/api/ping")
+            assertEquals(HttpStatusCode.OK, pingRes.status)
+            assertEquals("*", pingRes.headers[HttpHeaders.AccessControlAllowOrigin])
+            assertEquals("true", pingRes.headers["Access-Control-Allow-Private-Network"])
+            assertTrue(pingRes.bodyAsText().contains("\"ok\":true"))
 
             val badPair = client.post("/api/pair") {
                 contentType(ContentType.Application.Json)

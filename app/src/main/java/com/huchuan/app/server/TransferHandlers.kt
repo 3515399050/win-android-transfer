@@ -21,13 +21,15 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.IOException
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.util.UUID
 
 internal object TransferHandlers {
-    private const val CHUNK_SIZE = 64 * 1024
+    private const val CHUNK_SIZE = 256 * 1024
     private const val PROGRESS_INTERVAL_MS = 120L
     private val uploadCreateLock = Any()
 
@@ -77,7 +79,7 @@ internal object TransferHandlers {
 
         try {
             withContext(Dispatchers.IO) {
-                sink.openOutputStream().use { out ->
+                BufferedOutputStream(sink.openOutputStream(), CHUNK_SIZE).use { out ->
                     while (true) {
                         if (cancelFlag.get()) {
                             throw CancellationException("transfer cancelled")
@@ -176,7 +178,8 @@ internal object TransferHandlers {
                 contentLength = length,
             ) {
                 withContext(Dispatchers.IO) {
-                    source.openStream().use { input ->
+                    val out = BufferedOutputStream(this@respondOutputStream, CHUNK_SIZE)
+                    BufferedInputStream(source.openStream(), CHUNK_SIZE).use { input ->
                         val buffer = ByteArray(CHUNK_SIZE)
                         while (true) {
                             if (cancelFlag.get()) {
@@ -184,7 +187,7 @@ internal object TransferHandlers {
                             }
                             val read = input.read(buffer)
                             if (read <= 0) break
-                            write(buffer, 0, read)
+                            out.write(buffer, 0, read)
                             total += read
 
                             val nowMs = System.currentTimeMillis()
@@ -193,7 +196,7 @@ internal object TransferHandlers {
                                 lastEmitMs = nowMs
                             }
                         }
-                        flush()
+                        out.flush()
                     }
                 }
             }

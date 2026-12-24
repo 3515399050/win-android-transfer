@@ -23,6 +23,11 @@ test("web assets obey baseline HTML/CSS/security checks", () => {
   assert.equal(/\son[a-z]+\s*=/i.test(html), false);
   assert.equal(appJs.includes("innerHTML"), false);
   assert.equal(appJs.includes("randomUUID"), false);
+  assert.ok(appJs.includes("computeFastFileSha256"));
+  assert.ok(html.includes('id="pc-qr-panel"'));
+  assert.ok(html.includes('id="pc-qr-img"'));
+  assert.ok(html.includes('id="lan-direct-link"'));
+  assert.ok(html.includes('id="use-webrtc-btn"'));
   assert.ok(css.includes("color-scheme: light dark"));
   assert.ok(css.includes("prefers-reduced-motion"));
 });
@@ -43,6 +48,16 @@ test("static assets, auth lockout, messages, upload, download, and cancel work e
     }
 
     assert.equal((await fetch(`${baseUrl}/api/state`)).status, 401);
+
+    const pingOpt = await fetch(`${baseUrl}/api/ping`, { method: "OPTIONS" });
+    assert.equal(pingOpt.status, 204);
+    assert.equal(pingOpt.headers.get("access-control-allow-private-network"), "true");
+
+    const pingRes = await fetch(`${baseUrl}/api/ping`);
+    assert.equal(pingRes.status, 200);
+    assert.equal(pingRes.headers.get("access-control-allow-origin"), "*");
+    assert.equal(pingRes.headers.get("access-control-allow-private-network"), "true");
+    assert.equal((await pingRes.json()).ok, true);
 
     // Trigger lockout after 3 bad attempts
     assert.equal((await fetch(`${baseUrl}/api/pair`, {

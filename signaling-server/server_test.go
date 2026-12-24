@@ -196,3 +196,45 @@ func TestWebSocketSignalingAndStaticRoutes(t *testing.T) {
 		t.Fatalf("unexpected peer_left: %+v err=%v", left, err)
 	}
 }
+
+func TestQrEndpointValidatesRoomAndReturnsPng(t *testing.T) {
+	srv := NewServer(NewRoomManager(8, time.Minute), IceConfig{}, "")
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	res, err := http.Get(ts.URL + "/api/qr?room=123456")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d", res.StatusCode)
+	}
+	if ct := res.Header.Get("Content-Type"); ct != "image/png" {
+		t.Fatalf("expected image/png, got %q", ct)
+	}
+	if res.Header.Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("missing nosniff header")
+	}
+	buf := make([]byte, 8)
+	n, _ := res.Body.Read(buf)
+	if n < 8 || string(buf[:4]) != "\x89PNG" {
+		t.Fatalf("expected PNG header bytes, got %x", buf[:n])
+	}
+
+	badRoom, err := http.Get(ts.URL + "/api/qr?room=abc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = badRoom.Body.Close()
+	if badRoom.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for bad room, got %d", badRoom.StatusCode)
+	}
+
+	if isSafeHost("evil.com/path") || isSafeHost("evil.com?x=1") {
+		t.Fatalf("expected unsafe host rejected")
+	}
+	if !isSafeHost("8.137.99.122:8787") || !isSafeHost("transfer.example.com") {
+		t.Fatalf("expected valid host accepted")
+	}
+}

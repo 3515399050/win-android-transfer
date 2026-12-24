@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	qrcode "github.com/skip2/go-qrcode"
 )
 
 const (
@@ -85,6 +86,7 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.HandleFunc("GET /api/ice-servers", s.handleIceServers)
+	mux.HandleFunc("GET /api/qr", s.handleQR)
 	mux.HandleFunc("GET /ws", s.handleWebSocket)
 	mux.HandleFunc("GET /", s.handleStatic)
 	return mux
@@ -101,6 +103,63 @@ func (s *Server) handleIceServers(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"iceServers": s.ice.BuildIceServers(time.Now()),
 	})
+}
+
+func (s *Server) handleQR(w http.ResponseWriter, r *http.Request) {
+	room := strings.TrimSpace(r.URL.Query().Get("room"))
+	if !isSixDigitCode(room) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "room must be 6 digits"})
+		return
+	}
+	host := strings.TrimSpace(r.Host)
+	if !isSafeHost(host) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid host"})
+		return
+	}
+	scheme := "http"
+	if r.TLS != nil || strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
+		scheme = "https"
+	}
+	target := scheme + "://" + host + "/?room=" + room
+	png, err := qrcode.Encode(target, qrcode.Medium, 256)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "qr generation failed"})
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "private, no-cache")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(png)
+}
+
+func isSixDigitCode(s string) bool {
+	if len(s) != 6 {
+		return false
+	}
+	for i := 0; i < 6; i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isSafeHost(host string) bool {
+	if host == "" || len(host) > 255 {
+		return false
+	}
+	for i := 0; i < len(host); i++ {
+		ch := host[i]
+		ok := (ch >= 'a' && ch <= 'z') ||
+			(ch >= 'A' && ch <= 'Z') ||
+			(ch >= '0' && ch <= '9') ||
+			ch == '.' || ch == '-' || ch == ':' || ch == '[' || ch == ']'
+		if !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {

@@ -6,6 +6,7 @@ import com.huchuan.app.core.PairRequest
 import com.huchuan.app.core.PairResponse
 import com.huchuan.app.core.PairResult
 import com.huchuan.app.core.PairingManager
+import com.huchuan.app.core.PingResponse
 import com.huchuan.app.core.SendMessageRequest
 import com.huchuan.app.core.TransferSessionStore
 import io.ktor.http.ContentType
@@ -24,6 +25,7 @@ import io.ktor.server.response.respond
 import io.ktor.server.response.respondBytes
 import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
+import io.ktor.server.routing.options
 import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
 import io.ktor.server.websocket.WebSockets
@@ -69,6 +71,21 @@ fun Application.configureTransferServer(
         get("/remote.js") { serveAsset(call, assetProvider, "remote.js") }
         get("/remote-protocol.js") { serveAsset(call, assetProvider, "remote-protocol.js") }
         get("/favicon.ico") { call.respond(HttpStatusCode.NoContent) }
+
+        options("/api/ping") {
+            applyPingCorsHeaders(call)
+            call.respond(HttpStatusCode.NoContent)
+        }
+
+        get("/api/ping") {
+            applyPingCorsHeaders(call)
+            call.response.header("X-Content-Type-Options", "nosniff")
+            call.response.header(HttpHeaders.CacheControl, "no-cache")
+            call.respond(
+                HttpStatusCode.OK,
+                PingResponse(ok = true, deviceName = store.deviceName),
+            )
+        }
 
         post("/api/pair") {
             val request = runCatching { call.receive<PairRequest>() }.getOrNull()
@@ -191,6 +208,13 @@ private suspend fun serveAsset(
         contentType = ContentType.parse(asset.contentType),
         status = HttpStatusCode.OK,
     )
+}
+
+private fun applyPingCorsHeaders(call: ApplicationCall) {
+    call.response.header(HttpHeaders.AccessControlAllowOrigin, "*")
+    call.response.header(HttpHeaders.AccessControlAllowMethods, "GET, OPTIONS")
+    call.response.header(HttpHeaders.AccessControlAllowHeaders, "Content-Type")
+    call.response.header("Access-Control-Allow-Private-Network", "true")
 }
 
 private suspend fun requireSession(

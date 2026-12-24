@@ -65,3 +65,20 @@ export function detectInitialMode(search, healthOk) {
   if (modeParam === "lan") return "lan";
   return healthOk ? "remote" : "lan";
 }
+
+export function filterSafeHttpUrls(urls) {
+  if (!Array.isArray(urls)) return [];
+  const valid = [];
+  for (const raw of urls) {
+    if (typeof raw !== "string" || !raw.trim()) continue;
+    try {
+      const parsed = new URL(raw.trim());
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        valid.push(parsed.toString());
+      }
+    } catch {
+      // Ignore malformed URLs
+    }
+  }
+  return valid;
+}

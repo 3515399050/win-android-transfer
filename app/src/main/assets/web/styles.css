@@ -215,6 +215,62 @@ body {
   margin-top: 16px;
 }
 
+.pc-qr-panel {
+  margin-top: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.qr-frame {
+  background: #ffffff;
+  padding: 10px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  line-height: 0;
+}
+
+.qr-frame img {
+  display: block;
+  width: 208px;
+  height: 208px;
+}
+
+.pc-qr-meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.handoff-panel {
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.handoff-panel p {
+  margin: 0;
+}
+
+.handoff-actions {
+  display: flex;
+  gap: 10px;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+
+.divider-label {
+  margin: 6px 0 0;
+}
+
 #pin-input {
   width: 180px;
   padding: 10px 14px;

@@ -1,6 +1,6 @@
 import {
   applyWsEvent,
-  computeFileSha256,
+  computeFastFileSha256,
   directionText,
   extractTokenFromSearch,
   formatBytes,
@@ -9,7 +9,7 @@ import {
   statusText,
 } from "./helpers.js";
 import { RemoteClient } from "./remote.js";
-import { detectInitialMode, extractRoomFromSearch } from "./remote-protocol.js";
+import { detectInitialMode, extractRoomFromSearch, filterSafeHttpUrls } from "./remote-protocol.js";
 
 const state = {
   deviceName: "",
@@ -25,6 +25,7 @@ let toastTimer = null;
 let paired = false;
 let mode = "lan";
 let remoteClient = null;
+let signalingAvailable = false;
 
 const el = {
   pairView: document.getElementById("pair-view"),
@@ -33,6 +34,15 @@ const el = {
   modeRemoteBtn: document.getElementById("mode-remote-btn"),
   pairHeading: document.getElementById("pair-heading"),
   pairDesc: document.getElementById("pair-desc"),
+  pcQrPanel: document.getElementById("pc-qr-panel"),
+  pcQrImg: document.getElementById("pc-qr-img"),
+  pcQrStatus: document.getElementById("pc-qr-status"),
+  pcQrRoom: document.getElementById("pc-qr-room"),
+  pcQrRefreshBtn: document.getElementById("pc-qr-refresh-btn"),
+  lanHandoffPanel: document.getElementById("lan-handoff-panel"),
+  lanHandoffDesc: document.getElementById("lan-handoff-desc"),
+  lanDirectLink: document.getElementById("lan-direct-link"),
+  useWebRtcBtn: document.getElementById("use-webrtc-btn"),
   pairForm: document.getElementById("pair-form"),
   pinInput: document.getElementById("pin-input"),
   pairSubmit: document.getElementById("pair-submit"),
@@ -128,10 +138,18 @@ function setMode(nextMode) {
   el.modeLanBtn.setAttribute("aria-selected", String(!isRemote));
   el.modeRemoteBtn.classList.toggle("active", isRemote);
   el.modeRemoteBtn.setAttribute("aria-selected", String(isRemote));
-  el.pairHeading.textContent = isRemote ? "输入手机上的 6 位房间码" : "输入手机上的 6 位配对码";
-  el.pairDesc.textContent = isRemote
-    ? "通过信令服务器握手后建立 WebRTC P2P 直连，文件不经过云服务器带宽。"
-    : "与手机连接同一 Wi-Fi 或热点后，输入 App 上显示的配对码建立本次会话。";
+  if (isRemote && signalingAvailable) {
+    el.pairHeading.textContent = "扫码连接或输入房间码";
+    el.pairDesc.textContent = "手机 App 点击「扫码连接电脑」扫描二维码；同局域网自动直连高速传输，跨网自动走 P2P。";
+    el.pcQrPanel.hidden = false;
+  } else {
+    el.pcQrPanel.hidden = true;
+    el.lanHandoffPanel.hidden = true;
+    el.pairHeading.textContent = isRemote ? "输入手机上的 6 位房间码" : "输入手机上的 6 位配对码";
+    el.pairDesc.textContent = isRemote
+      ? "通过信令服务器握手后建立 WebRTC P2P 直连，文件不经过云服务器带宽。"
+      : "与手机连接同一 Wi-Fi 或热点后，输入 App 上显示的配对码建立本次会话。";
+  }
   el.pairError.hidden = true;
 }
 
@@ -389,7 +407,7 @@ async function uploadFiles(fileList) {
 
 async function uploadSingleFile(file) {
   const transferId = makeTransferId();
-  const sha256 = await computeFileSha256(file).catch(() => null);
+  const sha256 = await computeFastFileSha256(file).catch(() => null);
 
   state.files = [
     ...state.files,
@@ -412,6 +430,7 @@ async function uploadSingleFile(file) {
     const xhr = new XMLHttpRequest();
     activeUploads.set(transferId, xhr);
     const startMs = performance.now();
+    let lastProgressRenderMs = 0;
 
     xhr.open("POST", "/api/files/upload");
     xhr.setRequestHeader("X-File-Name", encodeURIComponent(file.name));
@@ -422,7 +441,10 @@ async function uploadSingleFile(file) {
 
     xhr.upload.addEventListener("progress", (evt) => {
       if (!evt.lengthComputable) return;
-      const elapsedSec = Math.max(0.05, (performance.now() - startMs) / 1000);
+      const nowMs = performance.now();
+      if (evt.loaded < evt.total && nowMs - lastProgressRenderMs < 120) return;
+      lastProgressRenderMs = nowMs;
+      const elapsedSec = Math.max(0.05, (nowMs - startMs) / 1000);
       const speed = Math.round(evt.loaded / elapsedSec);
       const next = applyWsEvent(state, {
         type: "progress",
@@ -482,15 +504,28 @@ async function uploadSingleFile(file) {
   });
 }
 
-async function connectRemote(roomCode) {
-  el.pairSubmit.disabled = true;
-  el.pairError.hidden = true;
-  remoteClient = new RemoteClient({
+function createRemoteClient() {
+  return new RemoteClient({
     onStatus: (online, label) => setConnectionUi(online, label),
     onError: (text) => {
       el.pairError.textContent = text;
       el.pairError.hidden = false;
+      if (el.pcQrPanel && !el.pcQrPanel.hidden) {
+        el.pcQrStatus.textContent = text;
+      }
     },
+    onHostRoomCreated: (roomCode) => {
+      el.pcQrPanel.hidden = false;
+      el.lanHandoffPanel.hidden = true;
+      el.pcQrRoom.textContent = roomCode;
+      el.pcQrStatus.textContent = "等待手机 App 扫码...";
+      el.pcQrImg.src = `/api/qr?room=${encodeURIComponent(roomCode)}&t=${Date.now()}`;
+    },
+    onPeerJoined: (name) => {
+      state.deviceName = name;
+      el.pcQrStatus.textContent = `${name} 已扫码，正在协商连接...`;
+    },
+    onLanOffer: (payload) => handleLanOffer(payload),
     onChannelOpen: () => {
       setPairedView(true);
       showToast("P2P 通道已建立");
@@ -499,7 +534,13 @@ async function connectRemote(roomCode) {
       state.deviceName = name;
       el.deviceSubtitle.textContent = `跨网已连接：${name}`;
     },
-    onPeerLeft: () => showToast("手机已离开房间"),
+    onPeerLeft: () => {
+      showToast("手机已离开房间");
+      if (!paired && signalingAvailable && mode === "remote") {
+        el.pcQrStatus.textContent = "手机已断开，请重新扫码";
+        el.lanHandoffPanel.hidden = true;
+      }
+    },
     onEvent: (payload) => {
       const next = applyWsEvent(state, payload);
       state.messages = next.messages;
@@ -516,6 +557,77 @@ async function connectRemote(roomCode) {
       }
     },
   });
+}
+
+async function probeLanUrl(targetUrl) {
+  let probeUrl;
+  try {
+    probeUrl = new URL("/api/ping", targetUrl).toString();
+  } catch {
+    return false;
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1500);
+  try {
+    const res = await fetch(probeUrl, {
+      method: "GET",
+      mode: "cors",
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    if (!res.ok) return false;
+    const data = await res.json().catch(() => null);
+    return Boolean(data?.ok);
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function handleLanOffer(payload) {
+  const urls = filterSafeHttpUrls(payload?.urls);
+  if (urls.length === 0) {
+    el.pcQrStatus.textContent = "未收到可用局域网地址，正在尝试跨网 P2P...";
+    remoteClient?.requestWebRtc();
+    return;
+  }
+  const deviceLabel = payload?.deviceName || "手机";
+  el.pcQrStatus.textContent = `已连接 ${deviceLabel}，正在检测局域网直连...`;
+  for (const url of urls) {
+    if (await probeLanUrl(url)) {
+      el.pcQrStatus.textContent = "检测到局域网直连，正在进入高速传输页...";
+      location.assign(url);
+      return;
+    }
+  }
+  el.lanDirectLink.href = urls[0];
+  el.lanHandoffDesc.textContent = `${deviceLabel} 已就绪（浏览器限制自动探测局域网时，可点击直连或改用跨网 P2P）：`;
+  el.lanHandoffPanel.hidden = false;
+  el.pcQrStatus.textContent = "请选择连接方式";
+}
+
+async function startPcQrHost() {
+  if (!signalingAvailable) return;
+  el.pairError.hidden = true;
+  el.lanHandoffPanel.hidden = true;
+  el.pcQrStatus.textContent = "正在生成扫码连接二维码...";
+  remoteClient = createRemoteClient();
+  try {
+    await remoteClient.hostPairRoom();
+  } catch (err) {
+    const text = err?.message || "无法生成扫码二维码";
+    el.pcQrStatus.textContent = text;
+    el.pairError.textContent = text;
+    el.pairError.hidden = false;
+  }
+}
+
+async function connectRemote(roomCode) {
+  el.pairSubmit.disabled = true;
+  el.pairError.hidden = true;
+  el.pcQrPanel.hidden = true;
+  remoteClient = createRemoteClient();
   try {
     await remoteClient.connect(roomCode);
     setPairedView(true);
@@ -531,8 +643,23 @@ async function connectRemote(roomCode) {
 }
 
 function bindEvents() {
-  el.modeLanBtn.addEventListener("click", () => setMode("lan"));
-  el.modeRemoteBtn.addEventListener("click", () => setMode("remote"));
+  el.modeLanBtn.addEventListener("click", () => {
+    remoteClient?.disconnect();
+    remoteClient = null;
+    setMode("lan");
+  });
+  el.modeRemoteBtn.addEventListener("click", () => {
+    setMode("remote");
+    if (signalingAvailable && !paired && !extractRoomFromSearch(location.search)) {
+      startPcQrHost();
+    }
+  });
+  el.pcQrRefreshBtn.addEventListener("click", () => startPcQrHost());
+  el.useWebRtcBtn.addEventListener("click", () => {
+    el.lanHandoffPanel.hidden = true;
+    el.pcQrStatus.textContent = "正在请求手机建立跨网 P2P 连接...";
+    remoteClient?.requestWebRtc();
+  });
 
   el.pairForm.addEventListener("submit", (e) => {
     e.preventDefault();
@@ -624,12 +751,15 @@ async function init() {
       .catch(() => false);
   }
   const initialMode = detectInitialMode(location.search, healthOk);
+  signalingAvailable = healthOk;
   setMode(initialMode);
 
   if (initialMode === "remote") {
     if (roomFromUrl) {
       el.pinInput.value = roomFromUrl;
       await connectRemote(roomFromUrl);
+    } else if (signalingAvailable) {
+      await startPcQrHost();
     } else {
       el.pinInput.focus();
     }

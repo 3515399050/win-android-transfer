@@ -8,6 +8,7 @@ import {
   encodeChunkFrame,
   extractRoomFromSearch,
   fileTagFromId,
+  filterSafeHttpUrls,
 } from "../../app/src/main/assets/web/remote-protocol.js";
 
 test("fileTagFromId matches SHA-256 first 8 bytes hex golden vector", () => {
@@ -43,4 +44,22 @@ test("extractRoomFromSearch and detectInitialMode resolve LAN vs remote", () => 
   assert.equal(detectInitialMode("?mode=lan", true), "lan");
   assert.equal(detectInitialMode("", true), "remote");
   assert.equal(detectInitialMode("", false), "lan");
+});
+
+test("filterSafeHttpUrls keeps only http/https URLs", () => {
+  const input = [
+    "http://192.168.1.5:8080/?token=abc",
+    "https://example.com/?token=xyz",
+    "javascript:alert(1)",
+    "data:text/html,hi",
+    "ftp://192.168.1.5/file",
+    "not a url",
+    42,
+    "",
+  ];
+  assert.deepEqual(filterSafeHttpUrls(input), [
+    "http://192.168.1.5:8080/?token=abc",
+    "https://example.com/?token=xyz",
+  ]);
+  assert.deepEqual(filterSafeHttpUrls(null), []);
 });

@@ -12,6 +12,7 @@ import java.util.concurrent.TimeUnit
 
 interface SignalingListener {
     fun onRoomCreated(roomCode: String, iceServers: List<IceServerDto>)
+    fun onJoined(roomCode: String, iceServers: List<IceServerDto>) {}
     fun onPeerJoined(deviceName: String)
     fun onSignal(payload: JsonElement)
     fun onPeerLeft()
@@ -36,6 +37,18 @@ class SignalingClient(
     private var webSocket: WebSocket? = null
 
     fun connectAndCreateRoom(rawServerUrl: String, deviceName: String) {
+        openSocket(rawServerUrl) {
+            SignalEnvelope(type = "create_room", deviceName = deviceName)
+        }
+    }
+
+    fun connectAndJoinRoom(rawServerUrl: String, roomCode: String, deviceName: String) {
+        openSocket(rawServerUrl) {
+            SignalEnvelope(type = "join_room", room = roomCode, deviceName = deviceName)
+        }
+    }
+
+    private fun openSocket(rawServerUrl: String, onOpenEnvelope: () -> SignalEnvelope) {
         close()
         val wsUrl = RemoteProtocol.normalizeServerWsUrl(rawServerUrl)
         val request = Request.Builder().url(wsUrl).build()
@@ -43,13 +56,17 @@ class SignalingClient(
             request,
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
-                    sendEnvelope(SignalEnvelope(type = "create_room", deviceName = deviceName))
+                    sendEnvelope(onOpenEnvelope())
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     val env = runCatching { json.decodeFromString<SignalEnvelope>(text) }.getOrNull() ?: return
                     when (env.type) {
                         "room_created" -> listener.onRoomCreated(
+                            roomCode = env.room.orEmpty(),
+                            iceServers = env.iceServers.orEmpty(),
+                        )
+                        "joined" -> listener.onJoined(
                             roomCode = env.room.orEmpty(),
                             iceServers = env.iceServers.orEmpty(),
                         )

@@ -29,6 +29,24 @@
       </div>
       <h2 id="pair-heading">输入手机上的 6 位配对码</h2>
       <p id="pair-desc" class="muted">与手机连接同一 Wi-Fi 或热点后，输入 App 上显示的配对码建立本次会话。</p>
+      <div id="pc-qr-panel" class="pc-qr-panel" hidden>
+        <div class="qr-frame">
+          <img id="pc-qr-img" width="208" height="208" alt="供手机 App 扫码连接的二维码" decoding="async">
+        </div>
+        <p id="pc-qr-status" class="muted small" aria-live="polite">正在生成扫码连接二维码...</p>
+        <div class="pc-qr-meta">
+          <span class="muted small">本页房间码：<strong id="pc-qr-room" class="mono">------</strong></span>
+          <button type="button" class="btn secondary small" id="pc-qr-refresh-btn">刷新二维码</button>
+        </div>
+        <div id="lan-handoff-panel" class="handoff-panel" hidden>
+          <p id="lan-handoff-desc" class="small">已收到手机局域网地址，可直接高速连接或切换跨网 P2P：</p>
+          <div class="handoff-actions">
+            <a id="lan-direct-link" class="btn primary small" href="#">局域网直连</a>
+            <button type="button" id="use-webrtc-btn" class="btn secondary small">改用跨网 P2P</button>
+          </div>
+        </div>
+        <p class="divider-label small muted">或手动输入手机上显示的 6 位代码</p>
+      </div>
       <form id="pair-form" class="pair-form" novalidate>
         <label for="pin-input" class="visually-hidden">6 位数字代码</label>
         <input

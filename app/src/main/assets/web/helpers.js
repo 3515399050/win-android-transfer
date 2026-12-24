@@ -163,6 +163,13 @@ export async function computeFileSha256(file, maxBytes = 64 * 1024 * 1024) {
   return sha256HexSync(new Uint8Array(buffer));
 }
 
+export async function computeFastFileSha256(file, maxBytes = 64 * 1024 * 1024) {
+  if (!file || file.size > maxBytes || !globalThis.crypto?.subtle?.digest) {
+    return null;
+  }
+  return computeFileSha256(file, maxBytes);
+}
+
 export function makeTransferId() {
   if (globalThis.crypto?.getRandomValues) {
     const bytes = new Uint8Array(12);

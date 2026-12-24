@@ -15,6 +15,7 @@ export class RemoteClient {
     this.pc = null;
     this.dc = null;
     this.room = "";
+    this.iceServers = [];
     this.incomingByTag = new Map();
     this.cancelledIds = new Set();
     this.objectUrls = new Map();
@@ -87,6 +88,93 @@ export class RemoteClient {
         }
       });
     });
+  }
+
+  async hostPairRoom() {
+    this.disconnect();
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const wsUrl = `${proto}//${location.host}/ws`;
+    this.cb.onStatus?.(false, "等待手机扫码...");
+
+    await new Promise((resolve, reject) => {
+      const ws = new WebSocket(wsUrl);
+      this.ws = ws;
+      let settled = false;
+
+      ws.addEventListener("open", () => {
+        ws.send(JSON.stringify({
+          type: "create_room",
+          deviceName: navigator.userAgent.includes("Edg") ? "Edge 浏览器" : "Windows 浏览器",
+        }));
+      });
+
+      ws.addEventListener("message", async (evt) => {
+        let msg;
+        try { msg = JSON.parse(evt.data); } catch { return; }
+
+        if (msg.type === "error") {
+          const text = msg.error || "创建扫码房间失败";
+          this.cb.onError?.(text);
+          if (!settled) {
+            settled = true;
+            reject(new Error(text));
+          }
+          return;
+        }
+        if (msg.type === "room_created") {
+          this.room = msg.room || "";
+          this.iceServers = msg.iceServers || [];
+          this.cb.onHostRoomCreated?.(this.room, this.iceServers);
+          if (!settled) {
+            settled = true;
+            resolve(this.room);
+          }
+          return;
+        }
+        if (msg.type === "peer_joined") {
+          this.setupPeerConnection(this.iceServers);
+          this.cb.onPeerJoined?.(msg.deviceName || "Android 设备");
+          return;
+        }
+        if (msg.type === "signal" && msg.payload) {
+          if (msg.payload.type === "lan_offer") {
+            this.cb.onLanOffer?.(msg.payload);
+            return;
+          }
+          await this.handleSignal(msg.payload);
+          return;
+        }
+        if (msg.type === "peer_left") {
+          this.connected = false;
+          this.cb.onStatus?.(false, "手机已断开");
+          this.cb.onPeerLeft?.();
+        }
+      });
+
+      ws.addEventListener("error", () => {
+        if (!settled) {
+          settled = true;
+          reject(new Error("无法连接信令服务器"));
+        }
+      });
+
+      ws.addEventListener("close", () => {
+        if (!this.connected) {
+          this.cb.onStatus?.(false, "信令已断开");
+        }
+      });
+    });
+  }
+
+  requestWebRtc() {
+    if (this.ws?.readyState === WebSocket.OPEN && this.room) {
+      this.ws.send(JSON.stringify({
+        type: "signal",
+        room: this.room,
+        payload: { type: "request_webrtc" },
+      }));
+      this.cb.onStatus?.(false, "P2P 打洞中...");
+    }
   }
 
   setupPeerConnection(iceServers) {
@@ -441,6 +529,8 @@ export class RemoteClient {
     this.dc = null;
     this.pc = null;
     this.ws = null;
+    this.room = "";
+    this.iceServers = [];
     this.incomingByTag.clear();
   }
 }

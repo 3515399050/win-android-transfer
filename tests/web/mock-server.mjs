@@ -126,6 +126,32 @@ export function createMockTransferServer({
       return;
     }
 
+    if (req.method === "OPTIONS" && pathname === "/api/ping") {
+      res.writeHead(204, {
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Methods": "GET, OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type",
+        "Access-Control-Allow-Private-Network": "true",
+      });
+      res.end();
+      return;
+    }
+
+    if (req.method === "GET" && pathname === "/api/ping") {
+      return sendJson(
+        res,
+        200,
+        { ok: true, deviceName },
+        {
+          "Access-Control-Allow-Origin": "*",
+          "Access-Control-Allow-Methods": "GET, OPTIONS",
+          "Access-Control-Allow-Headers": "Content-Type",
+          "Access-Control-Allow-Private-Network": "true",
+          "Cache-Control": "no-cache",
+        },
+      );
+    }
+
     if (req.method === "POST" && pathname === "/api/pair") {
       if (Date.now() < lockedUntil) {
         const retryAfterSec = Math.ceil((lockedUntil - Date.now()) / 1000);

@@ -65,6 +65,12 @@ data class SendMessageRequest(
 )
 
 @Serializable
+data class PingResponse(
+    val ok: Boolean,
+    val deviceName: String,
+)
+
+@Serializable
 data class ErrorResponse(
     val error: String,
     val retryAfterSec: Int? = null,
