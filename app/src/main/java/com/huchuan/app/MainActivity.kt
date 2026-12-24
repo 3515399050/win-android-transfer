@@ -1,0 +1,167 @@
+package com.huchuan.app
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
+import androidx.lifecycle.lifecycleScope
+import com.huchuan.app.core.Direction
+import com.huchuan.app.service.ServiceStateHolder
+import com.huchuan.app.service.TransferForegroundService
+import com.huchuan.app.storage.AndroidOutgoingFileReader
+import com.huchuan.app.ui.TransferScreen
+import com.huchuan.app.ui.TransferTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class MainActivity : ComponentActivity() {
+    private val isPreparingFiles = mutableStateOf(false)
+    private val errorBanner = mutableStateOf<String?>(null)
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { /* Service runs foreground regardless; notification shows if granted. */ }
+
+    private val filePickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            ensureServiceStarted()
+            enqueueOutgoingFiles(uris)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        requestNotificationPermissionIfNeeded()
+        handleIncomingShareIntent(intent)
+
+        setContent {
+            val serverState by ServiceStateHolder.serverState.collectAsState()
+            val snapshot by ServiceStateHolder.store.snapshot.collectAsState()
+            TransferTheme {
+                TransferScreen(
+                    serverState = serverState,
+                    snapshot = snapshot,
+                    isPreparingFiles = isPreparingFiles.value,
+                    errorBanner = errorBanner.value,
+                    onToggleServer = { toggleServer() },
+                    onRefreshIp = { ServiceStateHolder.refreshIps() },
+                    onPickFiles = { filePickerLauncher.launch(arrayOf("*/*")) },
+                    onSendText = { text ->
+                        ensureServiceStarted()
+                        errorBanner.value = null
+                        ServiceStateHolder.store.addMessage(Direction.PHONE_TO_PC, text)
+                    },
+                    onCancelTransfer = { id -> ServiceStateHolder.store.cancelTransfer(id) },
+                )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingShareIntent(intent)
+    }
+
+    private fun toggleServer() {
+        errorBanner.value = null
+        if (ServiceStateHolder.serverState.value.running) {
+            TransferForegroundService.stop(this)
+        } else {
+            TransferForegroundService.start(this)
+        }
+    }
+
+    private fun ensureServiceStarted() {
+        if (!ServiceStateHolder.serverState.value.running) {
+            TransferForegroundService.start(this)
+        }
+    }
+
+    private fun handleIncomingShareIntent(intent: Intent?) {
+        if (intent == null) return
+        when (intent.action) {
+            Intent.ACTION_SEND -> {
+                val streamUri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
+                if (streamUri != null) {
+                    ensureServiceStarted()
+                    enqueueOutgoingFiles(listOf(streamUri))
+                } else if (!sharedText.isNullOrEmpty()) {
+                    ensureServiceStarted()
+                    ServiceStateHolder.store.addMessage(Direction.PHONE_TO_PC, sharedText)
+                }
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                val uris = IntentCompat.getParcelableArrayListExtra(
+                    intent,
+                    Intent.EXTRA_STREAM,
+                    Uri::class.java,
+                ).orEmpty()
+                if (uris.isNotEmpty()) {
+                    ensureServiceStarted()
+                    enqueueOutgoingFiles(uris)
+                }
+            }
+        }
+    }
+
+    private fun enqueueOutgoingFiles(uris: List<Uri>) {
+        errorBanner.value = null
+        isPreparingFiles.value = true
+        lifecycleScope.launch {
+            val failures = mutableListOf<String>()
+            withContext(Dispatchers.IO) {
+                uris.forEach { uri ->
+                    runCatching {
+                        contentResolver.takePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                        )
+                    }
+                    try {
+                        val meta = AndroidOutgoingFileReader.read(applicationContext, uri)
+                        ServiceStateHolder.store.registerOutgoingFile(
+                            name = meta.name,
+                            mimeType = meta.mimeType,
+                            sizeBytes = meta.sizeBytes,
+                            sha256 = meta.sha256,
+                            source = meta.source,
+                        )
+                    } catch (e: Exception) {
+                        failures.add(e.message ?: "读取文件失败")
+                    }
+                }
+            }
+            isPreparingFiles.value = false
+            if (failures.isNotEmpty()) {
+                errorBanner.value = failures.first()
+            }
+        }
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+}

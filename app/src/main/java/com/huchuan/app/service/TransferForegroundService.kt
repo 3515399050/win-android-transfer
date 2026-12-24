@@ -87,7 +87,6 @@ class TransferForegroundService : Service() {
         ServiceCompat.startForeground(this, NOTIFICATION_ID, initialNotification, fgsType)
 
         acquireWifiLock()
-        ServiceStateHolder.store.clear()
         ServiceStateHolder.pairingManager.reset()
 
         val manager = EmbeddedServerManager(
