@@ -52,6 +52,7 @@ class TransferForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        ServiceStateHolder.initPersistence(this)
         ensureNotificationChannel()
     }
 
@@ -87,13 +88,15 @@ class TransferForegroundService : Service() {
         ServiceCompat.startForeground(this, NOTIFICATION_ID, initialNotification, fgsType)
 
         acquireWifiLock()
-        ServiceStateHolder.pairingManager.reset()
+        ServiceStateHolder.initPersistence(this)
+        ServiceStateHolder.pairingManager.rotateCodes()
 
         val manager = EmbeddedServerManager(
             store = ServiceStateHolder.store,
             pairingManager = ServiceStateHolder.pairingManager,
             sinkFactory = MediaStoreFileSinkFactory(applicationContext),
             assetProvider = AndroidAssetProvider(applicationContext),
+            onPaired = { ServiceStateHolder.refreshTrustedBrowsers() },
         )
 
         try {
@@ -116,7 +119,7 @@ class TransferForegroundService : Service() {
         serverManager = null
         releaseWifiLock()
         ServiceStateHolder.store.clear()
-        ServiceStateHolder.pairingManager.reset()
+        ServiceStateHolder.pairingManager.rotateCodes()
         ServiceStateHolder.setStopped()
     }
 

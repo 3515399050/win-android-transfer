@@ -60,6 +60,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ServiceStateHolder.initPersistence(this)
         RemoteSessionManager.loadSavedServerUrl(this)
         RemoteSessionManager.autoConnectIfBound(this, preferLan = true)
         requestNotificationPermissionIfNeeded()
@@ -78,6 +79,7 @@ class MainActivity : ComponentActivity() {
                     errorBanner = errorBanner.value,
                     onToggleServer = { toggleServer() },
                     onRefreshIp = { ServiceStateHolder.refreshIps() },
+                    onResetLanPairing = { ServiceStateHolder.resetLanPairing() },
                     onStartRemote = { url -> RemoteSessionManager.start(this, url) },
                     onStopRemote = { RemoteSessionManager.stop() },
                     onScanQrClick = { preferLan -> openQrScanner(preferLan) },

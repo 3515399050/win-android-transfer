@@ -44,6 +44,7 @@ fun ConnectionCard(
     onSelectIp: (String) -> Unit,
     onRefreshIp: () -> Unit,
     onCopyUrl: (String) -> Unit,
+    onResetPairing: () -> Unit,
 ) {
     val activeIp = selectedIp.ifBlank { state.candidateIps.firstOrNull().orEmpty() }
     val shortUrl = if (activeIp.isNotBlank()) state.buildUrl(activeIp, includeToken = false) else ""
@@ -99,7 +100,7 @@ fun ConnectionCard(
                 }
 
                 Column {
-                    Text("6 位数字配对码", style = MaterialTheme.typography.labelMedium)
+                    Text("6 位数字配对码（首次输入后自动记住浏览器）", style = MaterialTheme.typography.labelMedium)
                     Text(
                         FormatUtils.formatPin(state.pinCode),
                         style = MaterialTheme.typography.headlineMedium.copy(
@@ -107,6 +108,24 @@ fun ConnectionCard(
                             fontWeight = FontWeight.Bold,
                         ),
                     )
+                }
+
+                if (state.trustedBrowserCount > 0) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "已记住 ${state.trustedBrowserCount} 个电脑会话（30 天免输配对码）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = onResetPairing) {
+                            Text("重置配对")
+                        }
+                    }
                 }
 
                 if (qrBitmap != null) {

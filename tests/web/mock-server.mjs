@@ -177,7 +177,7 @@ export function createMockTransferServer({
         res,
         200,
         { sessionToken, deviceName },
-        { "Set-Cookie": `hc_session=${sessionToken}; Path=/; HttpOnly; SameSite=Strict` },
+        { "Set-Cookie": `hc_session=${sessionToken}; Max-Age=2592000; Path=/; HttpOnly; SameSite=Strict` },
       );
     }
 

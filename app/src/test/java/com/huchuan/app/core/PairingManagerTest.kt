@@ -54,4 +54,37 @@ class PairingManagerTest {
         assertFalse(manager.isValidSession(session))
         assertNotEquals(oldToken, manager.qrToken)
     }
+
+    @Test
+    fun persistsTrustedSessionHashesAcrossRestartsAndRotateCodes() {
+        var savedHashes = emptySet<String>()
+        val fakeStore = object : SessionHashStore {
+            override fun load(): Set<String> = savedHashes
+            override fun save(hashes: Set<String>) {
+                savedHashes = hashes
+            }
+        }
+
+        val first = PairingManager(sessionStore = fakeStore)
+        val session = (first.pairWithCode(first.pinCode) as PairResult.Success).sessionToken
+        assertEquals(1, savedHashes.size)
+        // Only hash should be stored, never the raw session token
+        assertFalse(session in savedHashes)
+
+        // rotateCodes keeps trusted browser sessions intact
+        val oldQr = first.qrToken
+        first.rotateCodes()
+        assertNotEquals(oldQr, first.qrToken)
+        assertTrue(first.isValidSession(session))
+
+        // New instance simulating app/service restart restores trusted sessions
+        val restarted = PairingManager(sessionStore = fakeStore)
+        assertTrue(restarted.isValidSession(session))
+        assertEquals(1, restarted.trustedSessionCount())
+
+        // reset revokes all persisted sessions
+        restarted.reset()
+        assertFalse(restarted.isValidSession(session))
+        assertEquals(0, savedHashes.size)
+    }
 }

@@ -15,6 +15,7 @@ class EmbeddedServerManager(
     private val sinkFactory: IncomingFileSinkFactory,
     private val assetProvider: StaticAssetProvider,
     private val portRange: IntRange = 8080..8090,
+    private val onPaired: (() -> Unit)? = null,
 ) {
     private var engine: ApplicationEngine? = null
 
@@ -37,6 +38,7 @@ class EmbeddedServerManager(
                         pairingManager = pairingManager,
                         sinkFactory = sinkFactory,
                         assetProvider = assetProvider,
+                        onPaired = onPaired,
                     )
                 }
                 created.start(wait = false)

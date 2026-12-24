@@ -83,6 +83,7 @@ class TransferServerTest {
         assertEquals(HttpStatusCode.OK, response.status)
         val setCookie = response.headers[HttpHeaders.SetCookie].orEmpty()
         assertTrue(setCookie.contains("$SESSION_COOKIE_NAME="))
+        assertTrue(setCookie.contains("Max-Age=$SESSION_COOKIE_MAX_AGE_SEC", ignoreCase = true))
         return setCookie.substringAfter("$SESSION_COOKIE_NAME=").substringBefore(";")
     }
 

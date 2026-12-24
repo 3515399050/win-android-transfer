@@ -99,6 +99,7 @@ test("static assets, auth lockout, messages, upload, download, and cancel work e
       const setCookie = pairRes.headers.get("set-cookie") || "";
       assert.ok(setCookie.includes("HttpOnly"));
       assert.ok(setCookie.includes("SameSite=Strict"));
+      assert.ok(/max-age=2592000/i.test(setCookie));
       const cookie = setCookie.split(";")[0];
 
       // Send text message

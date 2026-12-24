@@ -12,14 +12,23 @@ sealed interface PairResult {
     data class Locked(val retryAfterSec: Int) : PairResult
 }
 
+interface SessionHashStore {
+    fun load(): Set<String>
+    fun save(hashes: Set<String>)
+}
+
 class PairingManager(
     private val maxFailures: Int = 5,
     private val lockoutMs: Long = 15_000L,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
+    sessionStore: SessionHashStore? = null,
 ) {
     private val random = SecureRandom()
-    private val sessions = ConcurrentHashMap.newKeySet<String>()
+    private val trustedHashes = ConcurrentHashMap.newKeySet<String>()
     private val lock = Any()
+
+    @Volatile
+    private var store: SessionHashStore? = sessionStore
 
     @Volatile
     var pinCode: String = generatePin()
@@ -32,9 +41,32 @@ class PairingManager(
     private var failedAttempts: Int = 0
     private var lockedUntilMs: Long = 0L
 
+    init {
+        sessionStore?.load()?.let { trustedHashes.addAll(it) }
+    }
+
+    fun attachStore(newStore: SessionHashStore) {
+        synchronized(lock) {
+            store = newStore
+            trustedHashes.addAll(newStore.load())
+        }
+    }
+
+    fun trustedSessionCount(): Int = trustedHashes.size
+
+    fun rotateCodes() {
+        synchronized(lock) {
+            pinCode = generatePin()
+            qrToken = generateToken(18)
+            failedAttempts = 0
+            lockedUntilMs = 0L
+        }
+    }
+
     fun reset() {
         synchronized(lock) {
-            sessions.clear()
+            trustedHashes.clear()
+            store?.save(emptySet())
             pinCode = generatePin()
             qrToken = generateToken(18)
             failedAttempts = 0
@@ -64,7 +96,7 @@ class PairingManager(
 
     fun isValidSession(token: String?): Boolean {
         if (token.isNullOrBlank()) return false
-        return token in sessions
+        return hashToken(token) in trustedHashes
     }
 
     private fun checkLock(): PairResult.Locked? {
@@ -80,8 +112,13 @@ class PairingManager(
         failedAttempts = 0
         lockedUntilMs = 0L
         val session = generateToken(32)
-        sessions.add(session)
+        trustedHashes.add(hashToken(session))
+        store?.save(trustedHashes.toSet())
         return PairResult.Success(session)
+    }
+
+    private fun hashToken(token: String): String {
+        return Sha256Utils.sha256Hex(token.toByteArray(StandardCharsets.UTF_8))
     }
 
     private fun onFailure(): PairResult {

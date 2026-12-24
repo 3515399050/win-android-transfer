@@ -54,6 +54,7 @@ fun TransferScreen(
     errorBanner: String?,
     onToggleServer: () -> Unit,
     onRefreshIp: () -> Unit,
+    onResetLanPairing: () -> Unit,
     onStartRemote: (String) -> Unit,
     onStopRemote: () -> Unit,
     onScanQrClick: (preferLan: Boolean) -> Unit,
@@ -224,6 +225,10 @@ fun TransferScreen(
                         onSelectIp = { selectedIp = it },
                         onRefreshIp = onRefreshIp,
                         onCopyUrl = { copyWithToast(it, "访问地址") },
+                        onResetPairing = {
+                            onResetLanPairing()
+                            scope.launch { snackbarHostState.showSnackbar("已清除局域网配对记录并刷新配对码") }
+                        },
                     )
                 }
             } else {
