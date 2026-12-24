@@ -1,0 +1,525 @@
+import {
+  applyWsEvent,
+  computeFileSha256,
+  directionText,
+  extractTokenFromSearch,
+  formatBytes,
+  formatSpeed,
+  makeTransferId,
+  statusText,
+} from "./helpers.js";
+
+const state = {
+  deviceName: "",
+  messages: [],
+  files: [],
+};
+
+const activeUploads = new Map();
+const autoDownloadedIds = new Set();
+let ws = null;
+let reconnectTimer = null;
+let toastTimer = null;
+let paired = false;
+
+const el = {
+  pairView: document.getElementById("pair-view"),
+  appView: document.getElementById("app-view"),
+  pairForm: document.getElementById("pair-form"),
+  pinInput: document.getElementById("pin-input"),
+  pairSubmit: document.getElementById("pair-submit"),
+  pairError: document.getElementById("pair-error"),
+  deviceSubtitle: document.getElementById("device-subtitle"),
+  connBadge: document.getElementById("conn-badge"),
+  connText: document.getElementById("conn-text"),
+  dropZone: document.getElementById("drop-zone"),
+  fileInput: document.getElementById("file-input"),
+  pickFilesBtn: document.getElementById("pick-files-btn"),
+  msgForm: document.getElementById("message-form"),
+  msgInput: document.getElementById("msg-input"),
+  msgList: document.getElementById("message-list"),
+  msgEmpty: document.getElementById("message-empty"),
+  fileList: document.getElementById("file-list"),
+  fileEmpty: document.getElementById("file-empty"),
+  autoDownloadToggle: document.getElementById("auto-download-toggle"),
+  downloadAllBtn: document.getElementById("download-all-btn"),
+  toast: document.getElementById("toast"),
+};
+
+function showToast(text) {
+  el.toast.textContent = text;
+  el.toast.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    el.toast.hidden = true;
+  }, 2600);
+}
+
+function setConnectionUi(online, label) {
+  el.connBadge.classList.toggle("online", online);
+  el.connText.textContent = label;
+}
+
+function setPairedView(isPaired) {
+  paired = isPaired;
+  el.pairView.hidden = isPaired;
+  el.appView.hidden = !isPaired;
+  if (isPaired) {
+    el.pairError.hidden = true;
+  }
+}
+
+function applySnapshot(snapshot) {
+  state.deviceName = snapshot.deviceName || "";
+  state.messages = Array.isArray(snapshot.messages) ? snapshot.messages : [];
+  state.files = Array.isArray(snapshot.files) ? snapshot.files : [];
+  if (state.deviceName) {
+    el.deviceSubtitle.textContent = `已连接：${state.deviceName}`;
+  }
+  renderAll();
+}
+
+function renderAll() {
+  renderMessages();
+  renderFiles();
+}
+
+function renderMessages() {
+  el.msgList.replaceChildren();
+  const items = state.messages.slice().reverse();
+  el.msgEmpty.hidden = items.length > 0;
+  for (const msg of items) {
+    const li = document.createElement("li");
+    li.className = "item-row";
+
+    const top = document.createElement("div");
+    top.className = "item-top";
+    const dir = document.createElement("span");
+    dir.className = "status-tag";
+    dir.textContent = msg.direction === "PC_TO_PHONE" ? "发给手机" : "来自手机";
+
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "btn small";
+    copyBtn.textContent = "复制";
+    copyBtn.addEventListener("click", () => copyText(msg.content));
+    top.append(dir, copyBtn);
+
+    const body = document.createElement("p");
+    body.className = "msg-content";
+    body.textContent = msg.content;
+    li.append(top, body);
+    el.msgList.append(li);
+  }
+}
+
+function renderFiles() {
+  el.fileList.replaceChildren();
+  const items = state.files.slice().reverse();
+  el.fileEmpty.hidden = items.length > 0;
+
+  const downloadable = items.filter((f) => f.direction === "PHONE_TO_PC" && f.status !== "CANCELLED");
+  el.downloadAllBtn.disabled = downloadable.length === 0;
+
+  for (const file of items) {
+    const li = document.createElement("li");
+    li.className = "item-row";
+
+    const top = document.createElement("div");
+    top.className = "item-top";
+    const nameEl = document.createElement("span");
+    nameEl.className = "item-name";
+    nameEl.textContent = file.name;
+    nameEl.title = file.name;
+
+    const statusEl = document.createElement("span");
+    statusEl.className = `status-tag ${String(file.status || "").toLowerCase()}`;
+    statusEl.textContent = statusText(file.status);
+    top.append(nameEl, statusEl);
+
+    const meta = document.createElement("div");
+    meta.className = "item-meta";
+    const parts = [directionText(file.direction), formatBytes(file.sizeBytes)];
+    const speed = formatSpeed(file.speedBytesPerSec);
+    if (speed && file.status === "TRANSFERRING") parts.push(speed);
+    if (file.status === "TRANSFERRING" && file.sizeBytes > 0) {
+      parts.push(`${Math.min(100, Math.round((file.transferredBytes / file.sizeBytes) * 100))}%`);
+    }
+    meta.textContent = parts.join(" · ");
+    li.append(top, meta);
+
+    if (file.status === "TRANSFERRING") {
+      const progress = document.createElement("progress");
+      progress.setAttribute("aria-label", `${file.name} 传输进度`);
+      if (file.sizeBytes > 0) {
+        progress.max = file.sizeBytes;
+        progress.value = Math.min(file.transferredBytes, file.sizeBytes);
+      }
+      li.append(progress);
+    }
+
+    if (file.sha256) {
+      const sha = document.createElement("div");
+      sha.className = "item-meta mono";
+      sha.textContent = `SHA-256: ${file.sha256.slice(0, 16)}...`;
+      li.append(sha);
+    }
+
+    if (file.error) {
+      const err = document.createElement("div");
+      err.className = "error-text";
+      err.textContent = file.error;
+      li.append(err);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "item-actions";
+    if (file.direction === "PHONE_TO_PC" && file.status !== "CANCELLED") {
+      const dlBtn = document.createElement("a");
+      dlBtn.className = "btn primary small";
+      dlBtn.href = `/api/files/${encodeURIComponent(file.id)}/download`;
+      dlBtn.download = file.name;
+      dlBtn.textContent = "下载";
+      actions.append(dlBtn);
+    }
+    if (file.status === "TRANSFERRING" || file.status === "QUEUED") {
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "btn danger small";
+      cancelBtn.textContent = "取消";
+      cancelBtn.addEventListener("click", () => cancelTransfer(file.id));
+      actions.append(cancelBtn);
+    }
+    if (actions.childElementCount > 0) {
+      li.append(actions);
+    }
+    el.fileList.append(li);
+  }
+}
+
+async function copyText(text) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const helper = document.createElement("textarea");
+      helper.value = text;
+      helper.className = "visually-hidden";
+      document.body.append(helper);
+      helper.select();
+      document.execCommand("copy");
+      helper.remove();
+    }
+    showToast("已复制到剪贴板");
+  } catch {
+    showToast("复制失败，请手动选择文本");
+  }
+}
+
+async function pair(payload) {
+  el.pairSubmit.disabled = true;
+  el.pairError.hidden = true;
+  try {
+    const res = await fetch("/api/pair", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      el.pairError.textContent = data.error || "配对失败，请重试";
+      el.pairError.hidden = false;
+      setPairedView(false);
+      return false;
+    }
+    setPairedView(true);
+    await loadState();
+    connectWebSocket();
+    showToast("已连接到手机");
+    return true;
+  } catch {
+    el.pairError.textContent = "无法连接手机服务，请检查同一局域网连接";
+    el.pairError.hidden = false;
+    return false;
+  } finally {
+    el.pairSubmit.disabled = false;
+  }
+}
+
+async function loadState() {
+  const res = await fetch("/api/state", { cache: "no-store" });
+  if (res.status === 401) {
+    setPairedView(false);
+    setConnectionUi(false, "未连接");
+    return false;
+  }
+  if (!res.ok) return false;
+  const snapshot = await res.json();
+  setPairedView(true);
+  applySnapshot(snapshot);
+  return true;
+}
+
+function connectWebSocket() {
+  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+    return;
+  }
+  clearTimeout(reconnectTimer);
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  ws = new WebSocket(`${proto}//${location.host}/ws`);
+  ws.addEventListener("open", () => {
+    setConnectionUi(true, "已连接");
+    loadState();
+  });
+  ws.addEventListener("message", (event) => {
+    try {
+      const payload = JSON.parse(event.data);
+      const next = applyWsEvent(state, payload);
+      state.messages = next.messages;
+      state.files = next.files;
+      renderAll();
+
+      if (payload.type === "file_added" && payload.file?.direction === "PHONE_TO_PC") {
+        if (el.autoDownloadToggle.checked && !autoDownloadedIds.has(payload.file.id)) {
+          autoDownloadedIds.add(payload.file.id);
+          triggerBrowserDownload(payload.file);
+        }
+        showToast(`收到手机文件：${payload.file.name}`);
+      } else if (payload.type === "message" && payload.message?.direction === "PHONE_TO_PC") {
+        showToast("收到来自手机的新文本");
+      } else if (payload.type === "cleared") {
+        autoDownloadedIds.clear();
+        showToast("会话已清空");
+      }
+    } catch {
+      // Ignore malformed event payloads
+    }
+  });
+  ws.addEventListener("close", () => {
+    setConnectionUi(false, paired ? "重连中..." : "未连接");
+    ws = null;
+    if (paired) {
+      reconnectTimer = setTimeout(connectWebSocket, 2000);
+    }
+  });
+}
+
+function triggerBrowserDownload(file) {
+  const link = document.createElement("a");
+  link.href = `/api/files/${encodeURIComponent(file.id)}/download`;
+  link.download = file.name;
+  document.body.append(link);
+  link.click();
+  link.remove();
+}
+
+function downloadAll() {
+  const list = state.files.filter((f) => f.direction === "PHONE_TO_PC" && f.status !== "CANCELLED");
+  list.forEach((file, idx) => {
+    setTimeout(() => triggerBrowserDownload(file), idx * 300);
+  });
+  if (list.length > 0) {
+    showToast(`已触发下载 ${list.length} 个文件`);
+  }
+}
+
+async function cancelTransfer(id) {
+  const xhr = activeUploads.get(id);
+  if (xhr) {
+    xhr.abort();
+    activeUploads.delete(id);
+  }
+  await fetch(`/api/transfers/${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => {});
+  await loadState().catch(() => {});
+  showToast("已取消传输");
+}
+
+async function uploadFiles(fileList) {
+  const files = Array.from(fileList || []);
+  for (const file of files) {
+    await uploadSingleFile(file);
+  }
+}
+
+async function uploadSingleFile(file) {
+  const transferId = makeTransferId();
+  const sha256 = await computeFileSha256(file).catch(() => null);
+
+  state.files = [
+    ...state.files,
+    {
+      id: transferId,
+      direction: "PC_TO_PHONE",
+      name: file.name,
+      mimeType: file.type || "application/octet-stream",
+      sizeBytes: file.size,
+      sha256,
+      status: "TRANSFERRING",
+      transferredBytes: 0,
+      speedBytesPerSec: 0,
+      timestampMs: Date.now(),
+    },
+  ];
+  renderFiles();
+
+  await new Promise((resolve) => {
+    const xhr = new XMLHttpRequest();
+    activeUploads.set(transferId, xhr);
+    const startMs = performance.now();
+
+    xhr.open("POST", "/api/files/upload");
+    xhr.setRequestHeader("X-File-Name", encodeURIComponent(file.name));
+    xhr.setRequestHeader("X-File-Size", String(file.size));
+    xhr.setRequestHeader("X-Mime-Type", file.type || "application/octet-stream");
+    xhr.setRequestHeader("X-Transfer-Id", transferId);
+    if (sha256) xhr.setRequestHeader("X-Sha256", sha256);
+
+    xhr.upload.addEventListener("progress", (evt) => {
+      if (!evt.lengthComputable) return;
+      const elapsedSec = Math.max(0.05, (performance.now() - startMs) / 1000);
+      const speed = Math.round(evt.loaded / elapsedSec);
+      const next = applyWsEvent(state, {
+        type: "progress",
+        transferId,
+        transferredBytes: evt.loaded,
+        speedBytesPerSec: speed,
+        status: "TRANSFERRING",
+      });
+      state.files = next.files;
+      renderFiles();
+    });
+
+    xhr.addEventListener("load", () => {
+      activeUploads.delete(transferId);
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          const saved = JSON.parse(xhr.responseText);
+          const next = applyWsEvent(state, { type: "completed", transferId, file: saved });
+          state.files = next.files;
+          renderFiles();
+        } catch {
+          loadState();
+        }
+        showToast(`已发送：${file.name}`);
+      } else {
+        let error = "上传失败";
+        try {
+          error = JSON.parse(xhr.responseText).error || error;
+        } catch {
+          // keep default message
+        }
+        const next = applyWsEvent(state, { type: "failed", transferId, error });
+        state.files = next.files;
+        renderFiles();
+        showToast(`${file.name}：${error}`);
+      }
+      resolve();
+    });
+
+    xhr.addEventListener("error", () => {
+      activeUploads.delete(transferId);
+      const next = applyWsEvent(state, { type: "failed", transferId, error: "网络中断" });
+      state.files = next.files;
+      renderFiles();
+      resolve();
+    });
+
+    xhr.addEventListener("abort", () => {
+      activeUploads.delete(transferId);
+      const next = applyWsEvent(state, { type: "cancelled", transferId, error: "已取消" });
+      state.files = next.files;
+      renderFiles();
+      resolve();
+    });
+
+    xhr.send(file);
+  });
+}
+
+function bindEvents() {
+  el.pairForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const code = el.pinInput.value.replace(/\D/g, "");
+    if (code.length !== 6) {
+      el.pairError.textContent = "请输入 6 位数字配对码";
+      el.pairError.hidden = false;
+      return;
+    }
+    pair({ code });
+  });
+
+  el.pickFilesBtn.addEventListener("click", () => el.fileInput.click());
+  el.fileInput.addEventListener("change", () => {
+    if (el.fileInput.files?.length) {
+      uploadFiles(el.fileInput.files);
+      el.fileInput.value = "";
+    }
+  });
+
+  for (const evtName of ["dragenter", "dragover"]) {
+    el.dropZone.addEventListener(evtName, (e) => {
+      e.preventDefault();
+      el.dropZone.classList.add("drag-over");
+    });
+  }
+  for (const evtName of ["dragleave", "drop"]) {
+    el.dropZone.addEventListener(evtName, (e) => {
+      e.preventDefault();
+      el.dropZone.classList.remove("drag-over");
+    });
+  }
+  el.dropZone.addEventListener("drop", (e) => {
+    if (e.dataTransfer?.files?.length) {
+      uploadFiles(e.dataTransfer.files);
+    }
+  });
+
+  el.msgForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const content = el.msgInput.value.trim();
+    if (!content) return;
+    const res = await fetch("/api/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content }),
+    });
+    if (res.ok) {
+      el.msgInput.value = "";
+      showToast("文本已发送");
+      const msg = await res.json();
+      const next = applyWsEvent(state, { type: "message", message: msg });
+      state.messages = next.messages;
+      renderMessages();
+    } else if (res.status === 401) {
+      setPairedView(false);
+    } else {
+      showToast("发送失败，请重试");
+    }
+  });
+
+  el.msgInput.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+      el.msgForm.requestSubmit();
+    }
+  });
+
+  el.downloadAllBtn.addEventListener("click", downloadAll);
+}
+
+async function init() {
+  bindEvents();
+  const urlToken = extractTokenFromSearch(location.search);
+  if (urlToken) {
+    history.replaceState({}, "", "/");
+    const ok = await pair({ token: urlToken });
+    if (ok) return;
+  }
+  const hasSession = await loadState().catch(() => false);
+  if (hasSession) {
+    connectWebSocket();
+  } else {
+    el.pinInput.focus();
+  }
+}
+
+init();

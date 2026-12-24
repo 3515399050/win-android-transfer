@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>win-Android互传</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <h1>win-Android互传</h1>
+        <p id="device-subtitle" class="subtitle">局域网文件与文本互传</p>
+      </div>
+      <div class="conn-badge" id="conn-badge" role="status" aria-live="polite">
+        <span class="dot" aria-hidden="true"></span>
+        <span id="conn-text">未连接</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section id="pair-view" class="card pair-card" aria-labelledby="pair-heading">
+      <h2 id="pair-heading">输入手机上的 6 位配对码</h2>
+      <p class="muted">与手机连接同一 Wi-Fi 或热点后，输入 App 上显示的配对码建立本次会话。</p>
+      <form id="pair-form" class="pair-form" novalidate>
+        <label for="pin-input" class="visually-hidden">6 位数字配对码</label>
+        <input
+          id="pin-input"
+          name="code"
+          type="text"
+          inputmode="numeric"
+          pattern="[0-9]{6}"
+          maxlength="6"
+          autocomplete="one-time-code"
+          placeholder="000000"
+          required
+        >
+        <button type="submit" class="btn primary" id="pair-submit">连接手机</button>
+      </form>
+      <p id="pair-error" class="error-text" role="alert" hidden></p>
+    </section>
+
+    <div id="app-view" class="workspace" hidden>
+      <section class="card" aria-labelledby="upload-heading">
+        <div class="section-head">
+          <h2 id="upload-heading">发送文件到手机</h2>
+          <span class="muted small">自动保存至 Download/互传</span>
+        </div>
+        <div id="drop-zone" class="drop-zone" role="region" aria-label="拖拽上传区域">
+          <p class="drop-title">将文件拖拽到此处，或点击下方按钮选择</p>
+          <p class="muted small">支持多选与大文件流式传输，重名文件自动追加序号</p>
+          <input id="file-input" type="file" multiple class="visually-hidden">
+          <button type="button" class="btn primary" id="pick-files-btn">选择文件</button>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="message-heading">
+        <h2 id="message-heading">文本消息</h2>
+        <form id="message-form" class="msg-form">
+          <label for="msg-input" class="visually-hidden">输入要发送给手机的文本</label>
+          <textarea
+            id="msg-input"
+            rows="2"
+            placeholder="输入文字或链接发送给手机（Ctrl + Enter 发送）..."
+            required
+          ></textarea>
+          <div class="msg-actions">
+            <button type="submit" class="btn primary" id="msg-send-btn">发送文本</button>
+          </div>
+        </form>
+        <ul id="message-list" class="item-list" aria-live="polite"></ul>
+        <p id="message-empty" class="empty-hint">暂无文本消息</p>
+      </section>
+
+      <section class="card files-section" aria-labelledby="files-heading">
+        <div class="section-head wrap">
+          <h2 id="files-heading">文件列表与进度</h2>
+          <div class="toolbar">
+            <label class="toggle-label" for="auto-download-toggle">
+              <input type="checkbox" id="auto-download-toggle">
+              <span>收到后自动下载</span>
+            </label>
+            <button type="button" class="btn secondary" id="download-all-btn" disabled>全部下载</button>
+          </div>
+        </div>
+        <ul id="file-list" class="item-list" aria-live="polite"></ul>
+        <p id="file-empty" class="empty-hint">暂无文件传输记录</p>
+      </section>
+    </div>
+  </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
