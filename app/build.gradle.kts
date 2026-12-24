@@ -13,8 +13,12 @@ android {
         applicationId = "com.huchuan.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
+
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
     }
 
     buildTypes {
@@ -76,6 +80,8 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.zxing.core)
+    implementation(libs.webrtc.android)
+    implementation(libs.okhttp)
     implementation(libs.slf4j.nop)
 
     testImplementation(libs.junit)
