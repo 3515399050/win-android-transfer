@@ -1,0 +1,57 @@
+name: Signaling Server CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths:
+      - "signaling-server/**"
+      - "app/src/main/assets/web/**"
+      - ".github/workflows/signaling.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "signaling-server/**"
+      - "app/src/main/assets/web/**"
+      - ".github/workflows/signaling.yml"
+  workflow_dispatch:
+
+jobs:
+  test-and-publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: "1.23"
+
+      - name: Run Go signaling tests
+        working-directory: signaling-server
+        run: |
+          go mod tidy
+          go test -race -v ./...
+
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push signaling image
+        if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: signaling-server/Dockerfile
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/win-android-signaling:latest
+            ghcr.io/${{ github.repository_owner }}/win-android-signaling:${{ github.ref_name }}

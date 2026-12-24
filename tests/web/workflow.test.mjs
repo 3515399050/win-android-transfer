@@ -5,10 +5,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const workflowPath = path.resolve(__dirname, "../../.github/workflows/android.yml");
+const workflowDir = path.resolve(__dirname, "../../.github/workflows");
 
-test("android CI workflow triggers releases on v* tags with write permission", () => {
-  const yml = fs.readFileSync(workflowPath, "utf8");
+test("android CI workflow triggers releases on v* tags and uses upgraded actions", () => {
+  const yml = fs.readFileSync(path.join(workflowDir, "android.yml"), "utf8");
+  assert.ok(yml.includes("actions/checkout@v6"));
+  assert.ok(yml.includes("actions/setup-node@v6"));
+  assert.ok(yml.includes("actions/setup-java@v5"));
   assert.ok(yml.includes('tags: ["v*"]'));
   assert.ok(yml.includes("contents: write"));
   assert.ok(yml.includes("node --test tests/web/*.test.mjs"));
@@ -18,4 +21,13 @@ test("android CI workflow triggers releases on v* tags with write permission", (
   assert.ok(yml.includes("name: win-Android互传 ${{ github.ref_name }}"));
   assert.ok(yml.includes("generate_release_notes: true"));
   assert.ok(yml.includes("dist/*.apk"));
+});
+
+test("signaling CI workflow runs Go tests and publishes GHCR image", () => {
+  const yml = fs.readFileSync(path.join(workflowDir, "signaling.yml"), "utf8");
+  assert.ok(yml.includes("actions/setup-go@v6"));
+  assert.ok(yml.includes("go test -race -v ./..."));
+  assert.ok(yml.includes("packages: write"));
+  assert.ok(yml.includes("signaling-server/Dockerfile"));
+  assert.ok(yml.includes("win-android-signaling:latest"));
 });

@@ -62,9 +62,37 @@ gradle testDebugUnitTest assembleDebug
 
 输出 APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。
 
+## 跨网 WebRTC P2P 模式（v0.2.0）
+
+手机和电脑不在同一局域网时，可通过轻量 **Go 信令容器（常驻内存约 8–15 MB）** 交换 SDP/ICE，建立 **WebRTC DataChannel** 点对点直连（**文件传输不占云服务器带宽**）。
+
+### 1. 服务器部署（已有 Docker + 宝塔面板）
+
+镜像由 GitHub Actions 预构建并推送至 GHCR（`ghcr.io/3515399050/win-android-signaling:latest`），**无需在服务器上 `docker build`**。
+
+1. 将仓库中的 `signaling-server/docker-compose.yml` 上传到服务器目录（如 `/opt/win-android-signaling/`）并启动：
+   ```bash
+   cd /opt/win-android-signaling
+   docker compose up -d
+   ```
+   容器默认只监听 `127.0.0.1:8787`，内存限制 `32m`。
+2. 在 **宝塔面板** → 网站 → 新建站点绑定你的域名 → 开启 **Let's Encrypt 免费 SSL（强制 HTTPS）**。
+3. 在该站点配置中加入 [signaling-server/deploy/bt-nginx.conf](signaling-server/deploy/bt-nginx.conf) 里的 `/ws` 与 `/` 反向代理规则并重载 Nginx。
+4. （可选）如遇对称 NAT / 严苛企业网打洞失败，再填写 `TURN_URLS`、`TURN_SECRET`、`TURN_REALM` 并执行：
+   ```bash
+   docker compose --profile turn up -d
+   ```
+   同时放行 `3478/TCP+UDP` 与 `49160-49200/UDP`。
+
+### 2. 使用方式
+
+1. 手机打开 **win-Android互传** → 顶部切换到 **跨网 P2P** → 输入 `https://你的域名` → 点击 **创建跨网房间**。
+2. 电脑浏览器直接打开手机显示的链接（`https://你的域名/?room=123456`），或打开 `https://你的域名` 输入 6 位房间码。
+3. 顶部显示 **已连接 · P2P 直连**（或 **TURN 中继**）后即可互传文件和文本。
+
 ## 使用与排障提示
 
-- 若手机存在多个 IPv4（如热点与 Wi-Fi），可在 App 连接卡片顶部切换候选地址并点“刷新地址”。
+- 若手机存在多个 IPv4（如热点与 Wi-Fi），可在 App 局域网连接卡片顶部切换候选地址并点“刷新地址”。
 - 首次从系统“分享”菜单发往电脑时，若服务未启动会自动拉起前台服务并保留待发送文件；部分临时分享 URI 仅在当前进程存活期间有效。
-- 校园网/公共 Wi-Fi 若开启 AP 隔离导致电脑无法打开手机地址，可改为手机开启个人热点让电脑连接。
-- 断点续传、持久化历史记录与跨网穿透规划在后续版本。
+- 校园网/公共 Wi-Fi 若开启 AP 隔离导致电脑无法打开手机局域网地址，可改用手机热点或切换到 **跨网 P2P** 模式。
+- 断点续传与持久化历史记录规划在后续版本。
