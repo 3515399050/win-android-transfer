@@ -235,6 +235,12 @@ body {
   display: block;
   width: 208px;
   height: 208px;
+  transition: opacity 0.2s;
+}
+
+.qr-frame.expired img {
+  opacity: 0.2;
+  filter: grayscale(1);
 }
 
 .pc-qr-meta {

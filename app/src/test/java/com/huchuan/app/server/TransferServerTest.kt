@@ -67,7 +67,7 @@ class TransferServerTest {
                 sinkFactory = sinks,
                 assetProvider = StaticAssetProvider { path ->
                     if (path == "index.html") {
-                        StaticAsset("<h1>win-Android互传</h1>".toByteArray(), "text/html; charset=utf-8")
+                        StaticAsset("<html><head></head><body><h1>win-Android互传</h1></body></html>".toByteArray(), "text/html; charset=utf-8")
                     } else null
                 },
             )
@@ -95,7 +95,16 @@ class TransferServerTest {
             val indexRes = client.get("/")
             assertEquals(HttpStatusCode.OK, indexRes.status)
             assertEquals("nosniff", indexRes.headers["X-Content-Type-Options"])
-            assertTrue(indexRes.bodyAsText().contains("win-Android互传"))
+            val html = indexRes.bodyAsText()
+            assertTrue(html.contains("win-Android互传"))
+            assertTrue(html.contains("""<meta name="hc-mode" content="lan">"""))
+            val etag = indexRes.headers[HttpHeaders.ETag].orEmpty()
+            assertTrue(etag.startsWith("\"") && etag.endsWith("\""))
+
+            val cachedRes = client.get("/") {
+                header(HttpHeaders.IfNoneMatch, etag)
+            }
+            assertEquals(HttpStatusCode.NotModified, cachedRes.status)
 
             assertEquals(HttpStatusCode.Unauthorized, client.get("/api/state").status)
 

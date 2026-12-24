@@ -26,6 +26,7 @@ let paired = false;
 let mode = "lan";
 let remoteClient = null;
 let signalingAvailable = false;
+let qrReconnectTimer = null;
 
 const el = {
   pairView: document.getElementById("pair-view"),
@@ -35,6 +36,7 @@ const el = {
   pairHeading: document.getElementById("pair-heading"),
   pairDesc: document.getElementById("pair-desc"),
   pcQrPanel: document.getElementById("pc-qr-panel"),
+  pcQrFrame: document.querySelector(".qr-frame"),
   pcQrImg: document.getElementById("pc-qr-img"),
   pcQrStatus: document.getElementById("pc-qr-status"),
   pcQrRoom: document.getElementById("pc-qr-room"),
@@ -138,6 +140,7 @@ function setMode(nextMode) {
   el.modeLanBtn.setAttribute("aria-selected", String(!isRemote));
   el.modeRemoteBtn.classList.toggle("active", isRemote);
   el.modeRemoteBtn.setAttribute("aria-selected", String(isRemote));
+  el.modeRemoteBtn.textContent = signalingAvailable ? "扫码连接 / 跨网" : "跨网 P2P";
   if (isRemote && signalingAvailable) {
     el.pairHeading.textContent = "扫码连接或输入房间码";
     el.pairDesc.textContent = "手机 App 点击「扫码连接电脑」扫描二维码；同局域网自动直连高速传输，跨网自动走 P2P。";
@@ -515,11 +518,25 @@ function createRemoteClient() {
       }
     },
     onHostRoomCreated: (roomCode) => {
+      clearTimeout(qrReconnectTimer);
       el.pcQrPanel.hidden = false;
+      el.pcQrFrame?.classList.remove("expired");
       el.lanHandoffPanel.hidden = true;
       el.pcQrRoom.textContent = roomCode;
-      el.pcQrStatus.textContent = "等待手机 App 扫码...";
+      el.pcQrStatus.textContent = "二维码有效，等待手机 App 扫码...";
       el.pcQrImg.src = `/api/qr?room=${encodeURIComponent(roomCode)}&t=${Date.now()}`;
+    },
+    onHostDisconnected: () => {
+      if (paired || !signalingAvailable || mode !== "remote") return;
+      el.pcQrFrame?.classList.add("expired");
+      el.lanHandoffPanel.hidden = true;
+      el.pcQrStatus.textContent = "连接已断开，正在自动刷新二维码...";
+      clearTimeout(qrReconnectTimer);
+      qrReconnectTimer = setTimeout(() => {
+        if (!paired && signalingAvailable && mode === "remote") {
+          startPcQrHost();
+        }
+      }, 1500);
     },
     onPeerJoined: (name) => {
       state.deviceName = name;
@@ -609,8 +626,10 @@ async function handleLanOffer(payload) {
 
 async function startPcQrHost() {
   if (!signalingAvailable) return;
+  clearTimeout(qrReconnectTimer);
   el.pairError.hidden = true;
   el.lanHandoffPanel.hidden = true;
+  el.pcQrFrame?.classList.add("expired");
   el.pcQrStatus.textContent = "正在生成扫码连接二维码...";
   remoteClient = createRemoteClient();
   try {
@@ -644,6 +663,7 @@ async function connectRemote(roomCode) {
 
 function bindEvents() {
   el.modeLanBtn.addEventListener("click", () => {
+    clearTimeout(qrReconnectTimer);
     remoteClient?.disconnect();
     remoteClient = null;
     setMode("lan");
@@ -743,8 +763,11 @@ function bindEvents() {
 async function init() {
   bindEvents();
   const roomFromUrl = extractRoomFromSearch(location.search);
+  const modeMeta = document.querySelector('meta[name="hc-mode"]')?.getAttribute("content");
   let healthOk = false;
-  if (!roomFromUrl) {
+  if (modeMeta === "remote") {
+    healthOk = true;
+  } else if (modeMeta !== "lan" && !roomFromUrl) {
     healthOk = await fetch("/healthz", { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => Boolean(d?.ok))

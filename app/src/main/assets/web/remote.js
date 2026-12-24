@@ -16,6 +16,7 @@ export class RemoteClient {
     this.dc = null;
     this.room = "";
     this.iceServers = [];
+    this.pingTimer = null;
     this.incomingByTag = new Map();
     this.cancelledIds = new Set();
     this.objectUrls = new Map();
@@ -35,6 +36,7 @@ export class RemoteClient {
       let settled = false;
 
       ws.addEventListener("open", () => {
+        this.startHeartbeat(ws);
         ws.send(JSON.stringify({
           type: "join_room",
           room: roomCode,
@@ -83,6 +85,7 @@ export class RemoteClient {
       });
 
       ws.addEventListener("close", () => {
+        this.stopHeartbeat();
         if (!this.connected) {
           this.cb.onStatus?.(false, "信令已断开");
         }
@@ -102,6 +105,7 @@ export class RemoteClient {
       let settled = false;
 
       ws.addEventListener("open", () => {
+        this.startHeartbeat(ws);
         ws.send(JSON.stringify({
           type: "create_room",
           deviceName: navigator.userAgent.includes("Edg") ? "Edge 浏览器" : "Windows 浏览器",
@@ -159,11 +163,31 @@ export class RemoteClient {
       });
 
       ws.addEventListener("close", () => {
+        this.stopHeartbeat();
         if (!this.connected) {
           this.cb.onStatus?.(false, "信令已断开");
+          if (ws === this.ws) {
+            this.cb.onHostDisconnected?.();
+          }
         }
       });
     });
+  }
+
+  startHeartbeat(ws) {
+    this.stopHeartbeat();
+    this.pingTimer = setInterval(() => {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: "ping" }));
+      }
+    }, 20_000);
+  }
+
+  stopHeartbeat() {
+    if (this.pingTimer) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
   }
 
   requestWebRtc() {
@@ -522,13 +546,15 @@ export class RemoteClient {
   }
 
   disconnect() {
+    this.stopHeartbeat();
+    const prevWs = this.ws;
+    this.ws = null;
     this.connected = false;
     this.dc?.close();
     this.pc?.close();
-    this.ws?.close();
+    prevWs?.close();
     this.dc = null;
     this.pc = null;
-    this.ws = null;
     this.room = "";
     this.iceServers = [];
     this.incomingByTag.clear();

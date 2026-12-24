@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -116,7 +117,7 @@ func TestRoomManagerLifecycleAndRateLimit(t *testing.T) {
 
 func TestWebSocketSignalingAndStaticRoutes(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<h1>hello</h1>"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<html><head></head><body><h1>hello</h1></body></html>"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	srv := NewServer(NewRoomManager(16, time.Minute), IceConfig{}, dir)
@@ -134,7 +135,11 @@ func TestWebSocketSignalingAndStaticRoutes(t *testing.T) {
 	if err != nil || indexRes.StatusCode != http.StatusOK || indexRes.Header.Get("X-Content-Type-Options") != "nosniff" {
 		t.Fatalf("static index check failed: res=%v err=%v", indexRes, err)
 	}
+	indexBody, _ := io.ReadAll(indexRes.Body)
 	_ = indexRes.Body.Close()
+	if !strings.Contains(string(indexBody), `<meta name="hc-mode" content="remote">`) {
+		t.Fatalf("expected hc-mode remote meta injected, got %s", string(indexBody))
+	}
 
 	badRes, err := http.Get(ts.URL + "/../secret")
 	if err != nil || (badRes.StatusCode != http.StatusForbidden && badRes.StatusCode != http.StatusNotFound) {
@@ -155,6 +160,14 @@ func TestWebSocketSignalingAndStaticRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer guestConn.Close()
+
+	if err := hostConn.WriteJSON(SignalMessage{Type: "ping"}); err != nil {
+		t.Fatal(err)
+	}
+	var pong SignalMessage
+	if err := hostConn.ReadJSON(&pong); err != nil || pong.Type != "pong" {
+		t.Fatalf("expected pong, got %+v err=%v", pong, err)
+	}
 
 	if err := hostConn.WriteJSON(SignalMessage{Type: "create_room"}); err != nil {
 		t.Fatal(err)

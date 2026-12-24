@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -187,12 +188,27 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if rel == "index.html" {
+		data = injectServerModeMeta(data, "remote")
+	}
 	contentType := mimeForExt(filepath.Ext(fullPath))
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
+}
+
+func injectServerModeMeta(html []byte, mode string) []byte {
+	s := string(html)
+	if strings.Contains(s, `name="hc-mode"`) {
+		return html
+	}
+	meta := `<meta name="hc-mode" content="` + mode + `">`
+	if idx := strings.Index(s, "</head>"); idx >= 0 {
+		return []byte(s[:idx] + "  " + meta + "\n" + s[idx:])
+	}
+	return html
 }
 
 func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
@@ -232,8 +248,13 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 
 	defer func() {
 		close(done)
+		room := peer.Room
+		role := peer.Role
 		if other := s.rooms.Leave(peer); other != nil {
 			_ = other.Sender.SendJSON(SignalMessage{Type: "peer_left"})
+		}
+		if room != "" {
+			log.Printf("ws closed: room=%s role=%s", room, role)
 		}
 		_ = sender.Close()
 	}()
@@ -243,6 +264,7 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		if err := conn.ReadJSON(&msg); err != nil {
 			return
 		}
+		_ = conn.SetReadDeadline(time.Now().Add(wsPongWait))
 		s.dispatch(peer, msg, clientKey)
 	}
 }
@@ -255,9 +277,11 @@ func (s *Server) dispatch(peer *Peer, msg SignalMessage, clientKey string) {
 	case "create_room":
 		code, err := s.rooms.CreateRoom(peer)
 		if err != nil {
+			log.Printf("create_room failed: err=%v", err)
 			_ = peer.Sender.SendJSON(SignalMessage{Type: "error", Error: "房间数量已达上限"})
 			return
 		}
+		log.Printf("room_created: room=%s active=%d", code, s.rooms.RoomCount())
 		_ = peer.Sender.SendJSON(SignalMessage{
 			Type:       "room_created",
 			Room:       code,
@@ -273,6 +297,7 @@ func (s *Server) dispatch(peer *Peer, msg SignalMessage, clientKey string) {
 		}
 		host, retry, err := s.rooms.JoinRoom(code, peer, clientKey)
 		if err != nil {
+			log.Printf("join_room failed: room=%s err=%v active=%d", code, err, s.rooms.RoomCount())
 			switch {
 			case errors.Is(err, ErrRateLimited):
 				_ = peer.Sender.SendJSON(SignalMessage{
@@ -287,6 +312,7 @@ func (s *Server) dispatch(peer *Peer, msg SignalMessage, clientKey string) {
 			}
 			return
 		}
+		log.Printf("room_joined: room=%s device=%q", code, msg.DeviceName)
 		_ = peer.Sender.SendJSON(SignalMessage{
 			Type:       "joined",
 			Room:       code,

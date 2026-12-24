@@ -8,6 +8,7 @@ import com.huchuan.app.core.PairResult
 import com.huchuan.app.core.PairingManager
 import com.huchuan.app.core.PingResponse
 import com.huchuan.app.core.SendMessageRequest
+import com.huchuan.app.core.Sha256Utils
 import com.huchuan.app.core.TransferSessionStore
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
@@ -201,13 +202,37 @@ private suspend fun serveAsset(
         call.respond(HttpStatusCode.NotFound, ErrorResponse("资源不存在"))
         return
     }
+    val bytes = if (path == "index.html") {
+        injectServerModeMeta(asset.bytes, "lan")
+    } else {
+        asset.bytes
+    }
+    val etag = "\"${Sha256Utils.sha256Hex(bytes).substring(0, 16)}\""
     call.response.header("X-Content-Type-Options", "nosniff")
     call.response.header(HttpHeaders.CacheControl, "no-cache")
+    call.response.header(HttpHeaders.ETag, etag)
+    val ifNoneMatch = call.request.header(HttpHeaders.IfNoneMatch)
+    if (ifNoneMatch == etag) {
+        call.respond(HttpStatusCode.NotModified)
+        return
+    }
     call.respondBytes(
-        bytes = asset.bytes,
+        bytes = bytes,
         contentType = ContentType.parse(asset.contentType),
         status = HttpStatusCode.OK,
     )
+}
+
+private fun injectServerModeMeta(html: ByteArray, mode: String): ByteArray {
+    val text = html.toString(Charsets.UTF_8)
+    if (text.contains("""name="hc-mode"""")) return html
+    val meta = """  <meta name="hc-mode" content="$mode">"""
+    val idx = text.indexOf("</head>")
+    return if (idx >= 0) {
+        (text.substring(0, idx) + meta + "\n" + text.substring(idx)).toByteArray(Charsets.UTF_8)
+    } else {
+        html
+    }
 }
 
 private fun applyPingCorsHeaders(call: ApplicationCall) {
