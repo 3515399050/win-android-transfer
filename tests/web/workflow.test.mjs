@@ -37,3 +37,13 @@ test("AndroidManifest allows cleartext ws:// signaling for IP-only deployments",
   const xml = fs.readFileSync(manifestPath, "utf8");
   assert.ok(xml.includes('android:usesCleartextTraffic="true"'));
 });
+
+test("docker-compose coturn template hardens peer IPs and avoids conflicting flags", () => {
+  const composePath = path.resolve(__dirname, "../../signaling-server/docker-compose.yml");
+  const yml = fs.readFileSync(composePath, "utf8");
+  assert.ok(yml.includes("--use-auth-secret"));
+  assert.ok(yml.includes("--denied-peer-ip=169.254.0.0-169.254.255.255"));
+  assert.ok(yml.includes("--denied-peer-ip=127.0.0.0-127.255.255.255"));
+  assert.equal(yml.includes("--no-loopback-peers"), false);
+  assert.equal(yml.includes("--lt-cred-mech"), false);
+});
