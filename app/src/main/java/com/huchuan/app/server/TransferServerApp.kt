@@ -41,7 +41,7 @@ import kotlinx.serialization.json.Json
 import java.time.Duration
 
 const val SESSION_COOKIE_NAME = "hc_session"
-const val SESSION_COOKIE_MAX_AGE_SEC = 30 * 24 * 3600
+const val SESSION_COOKIE_MAX_AGE_SEC = 30L * 24L * 3600L
 private const val MAX_MESSAGE_LENGTH = 100_000
 
 private val serverJson = Json {
