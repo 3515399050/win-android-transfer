@@ -3,6 +3,7 @@ name: Android CI
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -10,6 +11,8 @@ on:
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -41,3 +44,17 @@ jobs:
         with:
           name: win-android-transfer-debug
           path: app/build/outputs/apk/debug/*.apk
+
+      - name: Prepare versioned APK
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk "dist/win-android-transfer-${GITHUB_REF_NAME}-debug.apk"
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: win-Android互传 ${{ github.ref_name }}
+          generate_release_notes: true
+          files: dist/*.apk
