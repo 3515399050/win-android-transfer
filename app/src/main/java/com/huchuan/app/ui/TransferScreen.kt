@@ -14,6 +14,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -33,18 +34,27 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.huchuan.app.core.SessionSnapshot
+import com.huchuan.app.remote.RemoteUiState
 import com.huchuan.app.service.ServerUiState
 import kotlinx.coroutines.launch
+
+enum class TransferMode {
+    LAN,
+    REMOTE,
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TransferScreen(
     serverState: ServerUiState,
+    remoteState: RemoteUiState,
     snapshot: SessionSnapshot,
     isPreparingFiles: Boolean,
     errorBanner: String?,
     onToggleServer: () -> Unit,
     onRefreshIp: () -> Unit,
+    onStartRemote: (String) -> Unit,
+    onStopRemote: () -> Unit,
     onPickFiles: () -> Unit,
     onSendText: (String) -> Unit,
     onCancelTransfer: (String) -> Unit,
@@ -52,6 +62,7 @@ fun TransferScreen(
     val clipboard = LocalClipboardManager.current
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    var mode by remember { mutableStateOf(TransferMode.LAN) }
     var selectedIp by remember(serverState.candidateIps) {
         mutableStateOf(serverState.candidateIps.firstOrNull().orEmpty())
     }
@@ -80,16 +91,18 @@ fun TransferScreen(
                     }
                 },
                 actions = {
-                    Button(
-                        onClick = onToggleServer,
-                        colors = if (serverState.running) {
-                            ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                        } else {
-                            ButtonDefaults.buttonColors()
-                        },
-                        modifier = Modifier.padding(end = 12.dp),
-                    ) {
-                        Text(if (serverState.running) "停止服务" else "开启服务")
+                    if (mode == TransferMode.LAN) {
+                        Button(
+                            onClick = onToggleServer,
+                            colors = if (serverState.running) {
+                                ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                            } else {
+                                ButtonDefaults.buttonColors()
+                            },
+                            modifier = Modifier.padding(end = 12.dp),
+                        ) {
+                            Text(if (serverState.running) "停止服务" else "开启服务")
+                        }
                     }
                 },
             )
@@ -103,7 +116,22 @@ fun TransferScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            val activeError = errorBanner ?: serverState.error
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = mode == TransferMode.LAN,
+                        onClick = { mode = TransferMode.LAN },
+                        label = { Text("局域网直连") },
+                    )
+                    FilterChip(
+                        selected = mode == TransferMode.REMOTE,
+                        onClick = { mode = TransferMode.REMOTE },
+                        label = { Text("跨网 P2P") },
+                    )
+                }
+            }
+
+            val activeError = errorBanner ?: if (mode == TransferMode.LAN) serverState.error else null
             if (!activeError.isNullOrBlank()) {
                 item {
                     Card(
@@ -119,7 +147,16 @@ fun TransferScreen(
                 }
             }
 
-            if (serverState.running) {
+            if (mode == TransferMode.REMOTE) {
+                item {
+                    RemoteConnectionCard(
+                        state = remoteState,
+                        onStart = onStartRemote,
+                        onStop = onStopRemote,
+                        onCopyUrl = { copyWithToast(it, "跨网链接") },
+                    )
+                }
+            } else if (serverState.running) {
                 item {
                     ConnectionCard(
                         state = serverState,

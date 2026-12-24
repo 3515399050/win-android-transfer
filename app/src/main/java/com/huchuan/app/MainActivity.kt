@@ -16,6 +16,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.lifecycleScope
 import com.huchuan.app.core.Direction
+import com.huchuan.app.remote.RemoteSessionManager
 import com.huchuan.app.service.ServiceStateHolder
 import com.huchuan.app.service.TransferForegroundService
 import com.huchuan.app.storage.AndroidOutgoingFileReader
@@ -44,25 +45,32 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        RemoteSessionManager.loadSavedServerUrl(this)
         requestNotificationPermissionIfNeeded()
         handleIncomingShareIntent(intent)
 
         setContent {
             val serverState by ServiceStateHolder.serverState.collectAsState()
+            val remoteState by RemoteSessionManager.state.collectAsState()
             val snapshot by ServiceStateHolder.store.snapshot.collectAsState()
             TransferTheme {
                 TransferScreen(
                     serverState = serverState,
+                    remoteState = remoteState,
                     snapshot = snapshot,
                     isPreparingFiles = isPreparingFiles.value,
                     errorBanner = errorBanner.value,
                     onToggleServer = { toggleServer() },
                     onRefreshIp = { ServiceStateHolder.refreshIps() },
+                    onStartRemote = { url -> RemoteSessionManager.start(this, url) },
+                    onStopRemote = { RemoteSessionManager.stop() },
                     onPickFiles = { filePickerLauncher.launch(arrayOf("*/*")) },
                     onSendText = { text ->
-                        ensureServiceStarted()
                         errorBanner.value = null
-                        ServiceStateHolder.store.addMessage(Direction.PHONE_TO_PC, text)
+                        if (!RemoteSessionManager.sendMessage(text)) {
+                            ensureServiceStarted()
+                            ServiceStateHolder.store.addMessage(Direction.PHONE_TO_PC, text)
+                        }
                     },
                     onCancelTransfer = { id -> ServiceStateHolder.store.cancelTransfer(id) },
                 )
@@ -86,7 +94,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun ensureServiceStarted() {
-        if (!ServiceStateHolder.serverState.value.running) {
+        if (!RemoteSessionManager.isConnected() && !ServiceStateHolder.serverState.value.running) {
             TransferForegroundService.start(this)
         }
     }
@@ -134,13 +142,14 @@ class MainActivity : ComponentActivity() {
                     }
                     try {
                         val meta = AndroidOutgoingFileReader.read(applicationContext, uri)
-                        ServiceStateHolder.store.registerOutgoingFile(
+                        val record = ServiceStateHolder.store.registerOutgoingFile(
                             name = meta.name,
                             mimeType = meta.mimeType,
                             sizeBytes = meta.sizeBytes,
                             sha256 = meta.sha256,
                             source = meta.source,
                         )
+                        RemoteSessionManager.sendFileIfConnected(record)
                     } catch (e: Exception) {
                         failures.add(e.message ?: "读取文件失败")
                     }
