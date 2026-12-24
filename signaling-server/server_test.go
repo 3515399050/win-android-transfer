@@ -1,0 +1,198 @@
+package main
+
+import (
+	"crypto/hmac"
+	"crypto/sha1"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+type fakeSender struct {
+	sent   []any
+	closed bool
+}
+
+func (f *fakeSender) SendJSON(v any) error {
+	f.sent = append(f.sent, v)
+	return nil
+}
+
+func (f *fakeSender) Close() error {
+	f.closed = true
+	return nil
+}
+
+func TestBuildIceServersGeneratesTurnCredential(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	cfg := IceConfig{
+		StunURLs:   []string{"stun:example.com:3478"},
+		TurnURLs:   []string{"turn:example.com:3478?transport=udp"},
+		TurnSecret: "super-secret",
+		TurnTTL:    600 * time.Second,
+	}
+
+	servers := cfg.BuildIceServers(now)
+	if len(servers) != 2 {
+		t.Fatalf("expected 2 ice servers, got %d", len(servers))
+	}
+	turn := servers[1]
+	if !strings.HasPrefix(turn.Username, "1700000600:") {
+		t.Fatalf("unexpected TURN username: %s", turn.Username)
+	}
+	mac := hmac.New(sha1.New, []byte("super-secret"))
+	mac.Write([]byte(turn.Username))
+	expected := base64.StdEncoding.EncodeToString(mac.Sum(nil))
+	if turn.Credential != expected {
+		t.Fatalf("TURN credential mismatch: got %s want %s", turn.Credential, expected)
+	}
+}
+
+func TestRoomManagerLifecycleAndRateLimit(t *testing.T) {
+	now := time.Unix(1000, 0)
+	m := NewRoomManager(2, 60*time.Second)
+	m.nowFn = func() time.Time { return now }
+	m.maxFailures = 3
+	m.lockout = 10 * time.Second
+
+	host := &Peer{ID: "h1", Sender: &fakeSender{}}
+	code, err := m.CreateRoom(host)
+	if err != nil {
+		t.Fatalf("CreateRoom failed: %v", err)
+	}
+	if len(code) != 6 {
+		t.Fatalf("expected 6-digit code, got %q", code)
+	}
+
+	// Rate limit wrong room attempts
+	wrong := &Peer{ID: "g-bad", Sender: &fakeSender{}}
+	if _, _, err := m.JoinRoom("999999", wrong, "1.2.3.4"); !errors.Is(err, ErrRoomNotFound) {
+		t.Fatalf("expected ErrRoomNotFound, got %v", err)
+	}
+	if _, _, err := m.JoinRoom("999998", wrong, "1.2.3.4"); !errors.Is(err, ErrRoomNotFound) {
+		t.Fatalf("expected ErrRoomNotFound, got %v", err)
+	}
+	if _, retry, err := m.JoinRoom("999997", wrong, "1.2.3.4"); !errors.Is(err, ErrRateLimited) || retry != 10 {
+		t.Fatalf("expected ErrRateLimited(10), got err=%v retry=%d", err, retry)
+	}
+
+	// Even valid code blocked during lockout
+	guest := &Peer{ID: "g1", Sender: &fakeSender{}}
+	if _, _, err := m.JoinRoom(code, guest, "1.2.3.4"); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("expected ErrRateLimited during lockout, got %v", err)
+	}
+
+	// After lockout expires, join succeeds
+	now = now.Add(10 * time.Second)
+	gotHost, _, err := m.JoinRoom(code, guest, "1.2.3.4")
+	if err != nil || gotHost != host {
+		t.Fatalf("expected join success, got host=%v err=%v", gotHost, err)
+	}
+
+	// Second guest rejected
+	extra := &Peer{ID: "g2", Sender: &fakeSender{}}
+	if _, _, err := m.JoinRoom(code, extra, "5.6.7.8"); !errors.Is(err, ErrRoomFull) {
+		t.Fatalf("expected ErrRoomFull, got %v", err)
+	}
+
+	// Idle TTL expiry cleans up room and closes senders
+	now = now.Add(61 * time.Second)
+	if removed := m.CleanupExpired(now); removed != 1 {
+		t.Fatalf("expected 1 expired room, got %d", removed)
+	}
+	if m.RoomCount() != 0 {
+		t.Fatalf("expected 0 rooms left, got %d", m.RoomCount())
+	}
+}
+
+func TestWebSocketSignalingAndStaticRoutes(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<h1>hello</h1>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv := NewServer(NewRoomManager(16, time.Minute), IceConfig{}, dir)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Health check and static serving
+	healthRes, err := http.Get(ts.URL + "/healthz")
+	if err != nil || healthRes.StatusCode != http.StatusOK {
+		t.Fatalf("healthz failed: res=%v err=%v", healthRes, err)
+	}
+	_ = healthRes.Body.Close()
+
+	indexRes, err := http.Get(ts.URL + "/")
+	if err != nil || indexRes.StatusCode != http.StatusOK || indexRes.Header.Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("static index check failed: res=%v err=%v", indexRes, err)
+	}
+	_ = indexRes.Body.Close()
+
+	badRes, err := http.Get(ts.URL + "/../secret")
+	if err != nil || (badRes.StatusCode != http.StatusForbidden && badRes.StatusCode != http.StatusNotFound) {
+		t.Fatalf("expected traversal blocked, got res=%v err=%v", badRes, err)
+	}
+	_ = badRes.Body.Close()
+
+	// WebSocket signaling flow
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws"
+	hostConn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hostConn.Close()
+
+	guestConn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer guestConn.Close()
+
+	if err := hostConn.WriteJSON(SignalMessage{Type: "create_room"}); err != nil {
+		t.Fatal(err)
+	}
+	var created SignalMessage
+	if err := hostConn.ReadJSON(&created); err != nil {
+		t.Fatal(err)
+	}
+	if created.Type != "room_created" || len(created.Room) != 6 || len(created.IceServers) == 0 {
+		t.Fatalf("unexpected room_created: %+v", created)
+	}
+
+	if err := guestConn.WriteJSON(SignalMessage{Type: "join_room", Room: created.Room, DeviceName: "Edge-PC"}); err != nil {
+		t.Fatal(err)
+	}
+	var joined SignalMessage
+	if err := guestConn.ReadJSON(&joined); err != nil || joined.Type != "joined" {
+		t.Fatalf("unexpected joined: %+v err=%v", joined, err)
+	}
+	var peerJoined SignalMessage
+	if err := hostConn.ReadJSON(&peerJoined); err != nil || peerJoined.Type != "peer_joined" || peerJoined.DeviceName != "Edge-PC" {
+		t.Fatalf("unexpected peer_joined: %+v err=%v", peerJoined, err)
+	}
+
+	offerPayload := json.RawMessage(`{"sdp":"v=0","type":"offer"}`)
+	if err := hostConn.WriteJSON(SignalMessage{Type: "signal", Payload: offerPayload}); err != nil {
+		t.Fatal(err)
+	}
+	var relayed SignalMessage
+	if err := guestConn.ReadJSON(&relayed); err != nil || relayed.Type != "signal" || string(relayed.Payload) != string(offerPayload) {
+		t.Fatalf("unexpected relayed signal: %+v err=%v", relayed, err)
+	}
+
+	if err := guestConn.WriteJSON(SignalMessage{Type: "leave_room"}); err != nil {
+		t.Fatal(err)
+	}
+	var left SignalMessage
+	if err := hostConn.ReadJSON(&left); err != nil || left.Type != "peer_left" {
+		t.Fatalf("unexpected peer_left: %+v err=%v", left, err)
+	}
+}

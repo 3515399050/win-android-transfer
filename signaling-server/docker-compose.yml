@@ -1,0 +1,40 @@
+services:
+  signaling:
+    image: ghcr.io/3515399050/win-android-signaling:latest
+    container_name: win-android-signaling
+    restart: unless-stopped
+    mem_limit: 32m
+    ports:
+      # 仅绑定本机回环，统一由宝塔面板 Nginx 反代并终止 HTTPS/WSS
+      - "127.0.0.1:8787:8787"
+    environment:
+      PORT: "8787"
+      BIND_ADDR: "0.0.0.0"
+      STATIC_DIR: "/web"
+      MAX_ROOMS: "256"
+      ROOM_TTL_SEC: "600"
+      STUN_URLS: "stun:stun.l.google.com:19302,stun:stun.cloudflare.com:3478"
+      # 如启用 coturn 兜底，请填写下面三项并配合 --profile turn 启动
+      TURN_URLS: ""
+      TURN_SECRET: ""
+      TURN_TTL_SEC: "1800"
+
+  # 可选：仅在对称 NAT / 严苛企业网打洞失败时启动
+  coturn:
+    image: coturn/coturn:4.6.2-alpine
+    container_name: win-android-coturn
+    profiles: ["turn"]
+    restart: unless-stopped
+    mem_limit: 48m
+    network_mode: host
+    command:
+      - "-n"
+      - "--log-file=stdout"
+      - "--lt-cred-mech"
+      - "--use-auth-secret"
+      - "--static-auth-secret=${TURN_SECRET:-change-me}"
+      - "--realm=${TURN_REALM:-transfer.example.com}"
+      - "--min-port=49160"
+      - "--max-port=49200"
+      - "--no-multicast-peers"
+      - "--no-cli"
