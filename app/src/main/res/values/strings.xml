@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">win-Android互传</string>
+    <string name="notification_channel_name">互传服务</string>
+    <string name="notification_channel_desc">保持局域网互传服务运行并显示传输进度</string>
+</resources>
