@@ -26,6 +26,8 @@ data class RemoteUiState(
     val active: Boolean = false,
     val connected: Boolean = false,
     val serverUrl: String = RemoteProtocol.DEFAULT_SIGNALING_SERVER_URL,
+    val isBound: Boolean = false,
+    val boundPcName: String? = null,
     val roomCode: String = "",
     val shareUrl: String = "",
     val peerName: String? = null,
@@ -36,6 +38,9 @@ data class RemoteUiState(
 object RemoteSessionManager {
     private const val PREFS_NAME = "remote_prefs"
     private const val KEY_SERVER_URL = "server_url"
+    private const val KEY_BOUND_SERVER_URL = "bound_server_url"
+    private const val KEY_BOUND_PAIR_KEY = "bound_pair_key"
+    private const val KEY_BOUND_PC_NAME = "bound_pc_name"
 
     private val _state = MutableStateFlow(RemoteUiState())
     val state: StateFlow<RemoteUiState> = _state.asStateFlow()
@@ -57,8 +62,178 @@ object RemoteSessionManager {
         val url = prefs.getString(KEY_SERVER_URL, null)
             ?.takeIf { it.isNotBlank() }
             ?: RemoteProtocol.DEFAULT_SIGNALING_SERVER_URL
-        _state.value = _state.value.copy(serverUrl = url)
+        val boundKey = prefs.getString(KEY_BOUND_PAIR_KEY, null)?.takeIf { RemoteProtocol.isValidPairKey(it) }
+        val boundPc = prefs.getString(KEY_BOUND_PC_NAME, null)?.takeIf { it.isNotBlank() }
+        _state.value = _state.value.copy(
+            serverUrl = url,
+            isBound = boundKey != null,
+            boundPcName = boundPc,
+        )
         return url
+    }
+
+    fun bindByQr(context: Context, rawServerUrl: String, pairKey: String, preferLan: Boolean) {
+        val trimmed = rawServerUrl.trim()
+        if (!RemoteProtocol.isValidPairKey(pairKey)) {
+            _state.value = _state.value.copy(error = "绑定凭证无效")
+            return
+        }
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_SERVER_URL, trimmed)
+            .putString(KEY_BOUND_SERVER_URL, trimmed)
+            .putString(KEY_BOUND_PAIR_KEY, pairKey)
+            .remove(KEY_BOUND_PC_NAME)
+            .apply()
+        connectBoundInternal(context, trimmed, pairKey, preferLan)
+    }
+
+    fun autoConnectIfBound(context: Context, preferLan: Boolean = true) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val pairKey = prefs.getString(KEY_BOUND_PAIR_KEY, null)?.takeIf { RemoteProtocol.isValidPairKey(it) } ?: return
+        val serverUrl = prefs.getString(KEY_BOUND_SERVER_URL, null)
+            ?.takeIf { it.isNotBlank() }
+            ?: prefs.getString(KEY_SERVER_URL, null)?.takeIf { it.isNotBlank() }
+            ?: RemoteProtocol.DEFAULT_SIGNALING_SERVER_URL
+        if (signalingClient != null && _state.value.active) return
+        connectBoundInternal(context, serverUrl, pairKey, preferLan)
+    }
+
+    fun reconnectBound(context: Context, preferLan: Boolean = true) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val pairKey = prefs.getString(KEY_BOUND_PAIR_KEY, null)?.takeIf { RemoteProtocol.isValidPairKey(it) } ?: return
+        val serverUrl = prefs.getString(KEY_BOUND_SERVER_URL, null)
+            ?.takeIf { it.isNotBlank() }
+            ?: prefs.getString(KEY_SERVER_URL, null)?.takeIf { it.isNotBlank() }
+            ?: RemoteProtocol.DEFAULT_SIGNALING_SERVER_URL
+        connectBoundInternal(context, serverUrl, pairKey, preferLan)
+    }
+
+    fun unbind(context: Context) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove(KEY_BOUND_SERVER_URL)
+            .remove(KEY_BOUND_PAIR_KEY)
+            .remove(KEY_BOUND_PC_NAME)
+            .apply()
+        stop()
+        _state.value = RemoteUiState(serverUrl = _state.value.serverUrl)
+    }
+
+    private fun connectBoundInternal(context: Context, rawServerUrl: String, pairKey: String, preferLan: Boolean) {
+        stop()
+        val trimmed = rawServerUrl.trim()
+        val normalizedWs = runCatching { RemoteProtocol.normalizeServerWsUrl(trimmed) }
+            .getOrElse {
+                _state.value = _state.value.copy(
+                    active = false,
+                    isBound = true,
+                    error = it.message ?: "服务器地址无效",
+                )
+                return
+            }
+
+        val appCtx = context.applicationContext
+        val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val savedPcName = prefs.getString(KEY_BOUND_PC_NAME, null)?.takeIf { it.isNotBlank() }
+        if (preferLan && !ServiceStateHolder.serverState.value.running) {
+            TransferForegroundService.start(appCtx)
+        }
+
+        _state.value = RemoteUiState(
+            active = true,
+            serverUrl = trimmed,
+            isBound = true,
+            boundPcName = savedPcName,
+            statusLabel = "正在连接已绑定电脑...",
+        )
+
+        val myGen = sessionGen.incrementAndGet()
+        val client = SignalingClient(
+            object : SignalingListener {
+                override fun onRoomCreated(roomCode: String, iceServers: List<IceServerDto>) {}
+
+                override fun onBoundJoined(paired: Boolean, peerDeviceName: String, iceServers: List<IceServerDto>) {
+                    if (sessionGen.get() != myGen) return
+                    currentIceServers = iceServers
+                    if (paired && peerDeviceName.isNotBlank()) {
+                        prefs.edit().putString(KEY_BOUND_PC_NAME, peerDeviceName).apply()
+                    }
+                    _state.value = _state.value.copy(
+                        active = true,
+                        isBound = true,
+                        boundPcName = if (paired) peerDeviceName else _state.value.boundPcName,
+                        statusLabel = if (paired) {
+                            if (preferLan) "电脑在线，正在准备局域网直连..." else "电脑在线，正在建立 P2P..."
+                        } else {
+                            "等待电脑打开网页..."
+                        },
+                        error = null,
+                    )
+                }
+
+                override fun onPeerOnline(deviceName: String, iceServers: List<IceServerDto>) {
+                    if (sessionGen.get() != myGen) return
+                    currentIceServers = iceServers
+                    if (deviceName.isNotBlank()) {
+                        prefs.edit().putString(KEY_BOUND_PC_NAME, deviceName).apply()
+                    }
+                    _state.value = _state.value.copy(
+                        active = true,
+                        isBound = true,
+                        boundPcName = deviceName,
+                        peerName = deviceName,
+                        statusLabel = if (preferLan) "已上线，正在发送局域网直连地址..." else "正在建立 P2P 连接...",
+                        error = null,
+                    )
+                    if (preferLan) {
+                        sendLanOfferAsync(myGen, null)
+                    } else {
+                        ensurePeerSession(appCtx, null).startOffer(currentIceServers, deviceName)
+                    }
+                }
+
+                override fun onPeerJoined(deviceName: String) {}
+
+                override fun onSignal(payload: JsonElement) {
+                    if (sessionGen.get() != myGen) return
+                    val signalType = runCatching { payload.jsonObject["type"]?.jsonPrimitive?.content }.getOrNull()
+                    if (signalType == "request_webrtc") {
+                        val pcName = _state.value.boundPcName ?: "Windows 浏览器"
+                        ensurePeerSession(appCtx, null).startOffer(currentIceServers, pcName)
+                        return
+                    }
+                    peerSession?.handleSignal(payload)
+                }
+
+                override fun onPeerLeft() {
+                    if (sessionGen.get() != myGen) return
+                    peerSession?.closePeer()
+                    _state.value = _state.value.copy(
+                        connected = false,
+                        statusLabel = "电脑网页已关闭或正在跳转",
+                    )
+                }
+
+                override fun onError(message: String) {
+                    if (sessionGen.get() != myGen) return
+                    _state.value = _state.value.copy(error = message)
+                }
+
+                override fun onClosed(reason: String) {
+                    if (sessionGen.get() != myGen) return
+                    val label = _state.value.statusLabel
+                    if (_state.value.active && !_state.value.connected && !label.contains("浏览器") && !label.contains("跳转")) {
+                        _state.value = _state.value.copy(
+                            active = false,
+                            statusLabel = reason,
+                        )
+                    }
+                }
+            },
+        )
+        signalingClient = client
+        client.connectAndJoinBound(normalizedWs, pairKey, ServiceStateHolder.store.deviceName)
     }
 
     fun start(context: Context, rawServerUrl: String) {
@@ -239,7 +414,7 @@ object RemoteSessionManager {
         client.connectAndJoinRoom(normalizedWs, roomCode, ServiceStateHolder.store.deviceName)
     }
 
-    private fun sendLanOfferAsync(myGen: Long, roomCode: String) {
+    private fun sendLanOfferAsync(myGen: Long, roomCode: String?) {
         ioScope.launch {
             var server = ServiceStateHolder.serverState.value
             repeat(50) { attempt ->
@@ -280,7 +455,7 @@ object RemoteSessionManager {
         }
     }
 
-    private fun ensurePeerSession(appCtx: Context, roomCode: String): WebRtcPeerSession {
+    private fun ensurePeerSession(appCtx: Context, roomCode: String?): WebRtcPeerSession {
         peerSession?.release()
         return WebRtcPeerSession(
             context = appCtx,
@@ -320,6 +495,10 @@ object RemoteSessionManager {
         peerSession?.release()
         peerSession = null
         currentIceServers = emptyList()
-        _state.value = RemoteUiState(serverUrl = _state.value.serverUrl)
+        _state.value = RemoteUiState(
+            serverUrl = _state.value.serverUrl,
+            isBound = _state.value.isBound,
+            boundPcName = _state.value.boundPcName,
+        )
     }
 }

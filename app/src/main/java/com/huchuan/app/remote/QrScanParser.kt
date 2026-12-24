@@ -5,6 +5,11 @@ import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 
 sealed interface ScannedQrTarget {
+    data class BindComputer(
+        val serverUrl: String,
+        val pairKey: String,
+    ) : ScannedQrTarget
+
     data class SignalingRoom(
         val serverUrl: String,
         val roomCode: String,
@@ -27,6 +32,17 @@ object QrScanParser {
 
         return when (scheme) {
             "huchuan" -> {
+                val host = uri.host?.lowercase().orEmpty()
+                if (host == "bind") {
+                    val key = params["key"]?.trim().orEmpty()
+                    if (!RemoteProtocol.isValidPairKey(key)) {
+                        return ScannedQrTarget.Invalid("绑定二维码凭证无效")
+                    }
+                    val server = params["server"]?.trim()?.trimEnd('/')
+                        ?.takeIf { isAllowedServerScheme(it) }
+                        ?: return ScannedQrTarget.Invalid("二维码缺少有效的信令服务器地址")
+                    return ScannedQrTarget.BindComputer(serverUrl = server, pairKey = key)
+                }
                 val room = cleanRoomCode(params["room"])
                     ?: return ScannedQrTarget.Invalid("二维码缺少有效的 6 位房间码")
                 val server = params["server"]?.trim()?.trimEnd('/')
@@ -35,10 +51,18 @@ object QrScanParser {
                 ScannedQrTarget.SignalingRoom(serverUrl = server, roomCode = room)
             }
             "http", "https" -> {
-                val room = cleanRoomCode(params["room"])
-                    ?: return ScannedQrTarget.Invalid("这不是有效的电脑配对二维码（缺少 6 位 room 参数）")
                 val authority = uri.rawAuthority?.takeIf { it.isNotBlank() }
                     ?: return ScannedQrTarget.Invalid("二维码缺少服务器地址")
+                val bindKey = params["bind"]?.trim().orEmpty()
+                if (bindKey.isNotEmpty()) {
+                    return if (RemoteProtocol.isValidPairKey(bindKey)) {
+                        ScannedQrTarget.BindComputer(serverUrl = "$scheme://$authority", pairKey = bindKey)
+                    } else {
+                        ScannedQrTarget.Invalid("绑定二维码凭证无效")
+                    }
+                }
+                val room = cleanRoomCode(params["room"])
+                    ?: return ScannedQrTarget.Invalid("这不是有效的电脑配对二维码（缺少 bind 或 room 参数）")
                 ScannedQrTarget.SignalingRoom(serverUrl = "$scheme://$authority", roomCode = room)
             }
             else -> ScannedQrTarget.Invalid("不支持的二维码协议：$scheme")

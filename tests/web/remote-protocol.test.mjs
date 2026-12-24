@@ -9,6 +9,8 @@ import {
   extractRoomFromSearch,
   fileTagFromId,
   filterSafeHttpUrls,
+  isValidPairKey,
+  makePairKey,
 } from "../../app/src/main/assets/web/remote-protocol.js";
 
 test("fileTagFromId matches SHA-256 first 8 bytes hex golden vector", () => {
@@ -62,4 +64,14 @@ test("filterSafeHttpUrls keeps only http/https URLs", () => {
     "https://example.com/?token=xyz",
   ]);
   assert.deepEqual(filterSafeHttpUrls(null), []);
+});
+
+test("makePairKey and isValidPairKey produce valid persistent keys", () => {
+  const k1 = makePairKey();
+  const k2 = makePairKey();
+  assert.equal(isValidPairKey(k1), true);
+  assert.equal(isValidPairKey(k2), true);
+  assert.notEqual(k1, k2);
+  assert.equal(isValidPairKey("short"), false);
+  assert.equal(isValidPairKey("bad key with spaces 1234567890"), false);
 });

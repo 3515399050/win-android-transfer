@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -88,6 +89,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.HandleFunc("GET /api/ice-servers", s.handleIceServers)
 	mux.HandleFunc("GET /api/qr", s.handleQR)
+	mux.HandleFunc("GET /api/bind-qr", s.handleBindQR)
 	mux.HandleFunc("GET /ws", s.handleWebSocket)
 	mux.HandleFunc("GET /", s.handleStatic)
 	return mux
@@ -122,6 +124,34 @@ func (s *Server) handleQR(w http.ResponseWriter, r *http.Request) {
 		scheme = "https"
 	}
 	target := scheme + "://" + host + "/?room=" + room
+	png, err := qrcode.Encode(target, qrcode.Medium, 256)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "qr generation failed"})
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "private, no-cache")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(png)
+}
+
+func (s *Server) handleBindQR(w http.ResponseWriter, r *http.Request) {
+	key := strings.TrimSpace(r.URL.Query().Get("key"))
+	if !IsValidPairKey(key) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid pair key"})
+		return
+	}
+	host := strings.TrimSpace(r.Host)
+	if !isSafeHost(host) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid host"})
+		return
+	}
+	scheme := "http"
+	if r.TLS != nil || strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
+		scheme = "https"
+	}
+	target := scheme + "://" + host + "/?bind=" + key
 	png, err := qrcode.Encode(target, qrcode.Medium, 256)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "qr generation failed"})
@@ -246,15 +276,17 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
+	var closeErr error
 	defer func() {
 		close(done)
 		room := peer.Room
+		boundHash := shortKeyHash(peer.BoundKey)
 		role := peer.Role
 		if other := s.rooms.Leave(peer); other != nil {
 			_ = other.Sender.SendJSON(SignalMessage{Type: "peer_left"})
 		}
-		if room != "" {
-			log.Printf("ws closed: room=%s role=%s", room, role)
+		if room != "" || boundHash != "" {
+			log.Printf("ws closed: room=%s bound=%s role=%s err=%v", room, boundHash, role, closeErr)
 		}
 		_ = sender.Close()
 	}()
@@ -262,6 +294,7 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	for {
 		var msg SignalMessage
 		if err := conn.ReadJSON(&msg); err != nil {
+			closeErr = err
 			return
 		}
 		_ = conn.SetReadDeadline(time.Now().Add(wsPongWait))
@@ -325,15 +358,56 @@ func (s *Server) dispatch(peer *Peer, msg SignalMessage, clientKey string) {
 			DeviceName: msg.DeviceName,
 		})
 
+	case "join_bound":
+		key := strings.TrimSpace(msg.PairKey)
+		role := strings.TrimSpace(msg.Role)
+		other, replaced, err := s.rooms.JoinBound(key, role, msg.DeviceName, peer)
+		if err != nil {
+			log.Printf("join_bound failed: role=%s err=%v", role, err)
+			_ = peer.Sender.SendJSON(SignalMessage{Type: "error", Error: "绑定凭证无效或已达上限"})
+			return
+		}
+		if replaced != nil {
+			_ = replaced.Sender.Close()
+		}
+		iceServers := s.ice.BuildIceServers(time.Now())
+		peerName := ""
+		if other != nil {
+			peerName = other.DeviceName
+		}
+		log.Printf("bound_joined: id=%s role=%s paired=%t device=%q", shortKeyHash(key), role, other != nil, msg.DeviceName)
+		_ = peer.Sender.SendJSON(SignalMessage{
+			Type:           "bound_joined",
+			Role:           role,
+			Paired:         other != nil,
+			PeerDeviceName: peerName,
+			IceServers:     iceServers,
+		})
+		if other != nil {
+			_ = peer.Sender.SendJSON(SignalMessage{
+				Type:       "peer_online",
+				DeviceName: other.DeviceName,
+				IceServers: iceServers,
+			})
+			_ = other.Sender.SendJSON(SignalMessage{
+				Type:       "peer_online",
+				DeviceName: msg.DeviceName,
+				IceServers: iceServers,
+			})
+		}
+
 	case "signal":
 		if len(msg.Payload) == 0 {
 			return
 		}
+		sigType := extractSignalType(msg.Payload)
 		target := s.rooms.TargetForSignal(peer)
 		if target == nil {
+			log.Printf("signal dropped: room=%s bound=%s role=%s type=%s (no peer)", peer.Room, shortKeyHash(peer.BoundKey), peer.Role, sigType)
 			_ = peer.Sender.SendJSON(SignalMessage{Type: "error", Error: "对方尚未连接"})
 			return
 		}
+		log.Printf("signal relay: room=%s bound=%s from=%s type=%s", peer.Room, shortKeyHash(peer.BoundKey), peer.Role, sigType)
 		_ = target.Sender.SendJSON(SignalMessage{
 			Type:    "signal",
 			Room:    peer.Room,
@@ -399,4 +473,25 @@ func randomHex(byteCount int) string {
 	b := make([]byte, byteCount)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
+}
+
+func shortKeyHash(key string) string {
+	if key == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:4])
+}
+
+func extractSignalType(raw json.RawMessage) string {
+	var hdr struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(raw, &hdr); err != nil {
+		return "unknown"
+	}
+	if hdr.Type == "" {
+		return "unknown"
+	}
+	return hdr.Type
 }

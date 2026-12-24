@@ -251,3 +251,76 @@ func TestQrEndpointValidatesRoomAndReturnsPng(t *testing.T) {
 		t.Fatalf("expected valid host accepted")
 	}
 }
+
+func TestBoundPairFlowAndBindQrEndpoint(t *testing.T) {
+	srv := NewServer(NewRoomManager(8, time.Minute), IceConfig{}, "")
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	key := "0123456789abcdef0123456789abcdef"
+
+	// Bind QR validation
+	badRes, err := http.Get(ts.URL + "/api/bind-qr?key=short")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = badRes.Body.Close()
+	if badRes.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for short key, got %d", badRes.StatusCode)
+	}
+
+	okRes, err := http.Get(ts.URL + "/api/bind-qr?key=" + key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer okRes.Body.Close()
+	if okRes.StatusCode != http.StatusOK || okRes.Header.Get("Content-Type") != "image/png" {
+		t.Fatalf("expected 200 image/png for bind-qr, got %d %q", okRes.StatusCode, okRes.Header.Get("Content-Type"))
+	}
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws"
+	pcConn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pcConn.Close()
+	phoneConn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer phoneConn.Close()
+
+	if err := pcConn.WriteJSON(SignalMessage{Type: "join_bound", PairKey: key, Role: "pc", DeviceName: "Edge"}); err != nil {
+		t.Fatal(err)
+	}
+	var pcJoined SignalMessage
+	if err := pcConn.ReadJSON(&pcJoined); err != nil || pcJoined.Type != "bound_joined" || pcJoined.Paired {
+		t.Fatalf("unexpected pc bound_joined: %+v err=%v", pcJoined, err)
+	}
+
+	if err := phoneConn.WriteJSON(SignalMessage{Type: "join_bound", PairKey: key, Role: "phone", DeviceName: "V2405A"}); err != nil {
+		t.Fatal(err)
+	}
+	var phoneJoined SignalMessage
+	if err := phoneConn.ReadJSON(&phoneJoined); err != nil || phoneJoined.Type != "bound_joined" || !phoneJoined.Paired || phoneJoined.PeerDeviceName != "Edge" {
+		t.Fatalf("unexpected phone bound_joined: %+v err=%v", phoneJoined, err)
+	}
+	var phoneOnline SignalMessage
+	if err := phoneConn.ReadJSON(&phoneOnline); err != nil || phoneOnline.Type != "peer_online" || phoneOnline.DeviceName != "Edge" {
+		t.Fatalf("unexpected phone peer_online: %+v err=%v", phoneOnline, err)
+	}
+	var pcOnline SignalMessage
+	if err := pcConn.ReadJSON(&pcOnline); err != nil || pcOnline.Type != "peer_online" || pcOnline.DeviceName != "V2405A" {
+		t.Fatalf("unexpected pc peer_online: %+v err=%v", pcOnline, err)
+	}
+
+	// Relay lan_offer from phone to pc over bound pair
+	offer := json.RawMessage(`{"type":"lan_offer","urls":["http://192.168.1.5:8080/?token=abc"]}`)
+	if err := phoneConn.WriteJSON(SignalMessage{Type: "signal", Payload: offer}); err != nil {
+		t.Fatal(err)
+	}
+	var relayed SignalMessage
+	if err := pcConn.ReadJSON(&relayed); err != nil || relayed.Type != "signal" || string(relayed.Payload) != string(offer) {
+		t.Fatalf("unexpected bound relay: %+v err=%v", relayed, err)
+	}
+}

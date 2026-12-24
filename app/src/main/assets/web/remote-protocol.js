@@ -82,3 +82,16 @@ export function filterSafeHttpUrls(urls) {
   }
   return valid;
 }
+
+export function isValidPairKey(key) {
+  return typeof key === "string" && /^[A-Za-z0-9_-]{24,128}$/.test(key);
+}
+
+export function makePairKey() {
+  if (globalThis.crypto?.getRandomValues) {
+    const bytes = new Uint8Array(16);
+    globalThis.crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  return `${Date.now().toString(16)}${Math.random().toString(16).slice(2)}${Math.random().toString(16).slice(2)}`.slice(0, 32).padEnd(32, "0");
+}

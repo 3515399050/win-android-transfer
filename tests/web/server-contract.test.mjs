@@ -32,9 +32,13 @@ test("web assets obey baseline HTML/CSS/security checks", () => {
   assert.ok(html.includes('rel="modulepreload" href="/remote.js"'));
   assert.ok(appJs.includes('meta[name="hc-mode"]'));
   assert.ok(appJs.includes("onHostDisconnected"));
+  assert.ok(appJs.includes("startBoundHost"));
+  assert.ok(html.includes('id="toggle-qr-btn"'));
+  assert.ok(html.includes('id="unbind-btn"'));
   assert.ok(css.includes(".qr-frame.expired img"));
   const remoteJs = fs.readFileSync(path.join(WEB_ROOT, "remote.js"), "utf8");
   assert.ok(remoteJs.includes("startHeartbeat"));
+  assert.ok(remoteJs.includes("joinBound"));
   assert.ok(css.includes("color-scheme: light dark"));
   assert.ok(css.includes("prefers-reduced-motion"));
 });

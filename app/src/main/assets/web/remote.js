@@ -15,6 +15,7 @@ export class RemoteClient {
     this.pc = null;
     this.dc = null;
     this.room = "";
+    this.boundMode = false;
     this.iceServers = [];
     this.pingTimer = null;
     this.incomingByTag = new Map();
@@ -190,11 +191,95 @@ export class RemoteClient {
     }
   }
 
+  async joinBound(pairKey) {
+    this.disconnect();
+    this.boundMode = true;
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const wsUrl = `${proto}//${location.host}/ws`;
+    this.cb.onStatus?.(false, "连接云端信令中...");
+
+    await new Promise((resolve, reject) => {
+      const ws = new WebSocket(wsUrl);
+      this.ws = ws;
+      let settled = false;
+
+      ws.addEventListener("open", () => {
+        this.startHeartbeat(ws);
+        ws.send(JSON.stringify({
+          type: "join_bound",
+          pairKey,
+          role: "pc",
+          deviceName: navigator.userAgent.includes("Edg") ? "Edge 浏览器" : "Windows 浏览器",
+        }));
+      });
+
+      ws.addEventListener("message", async (evt) => {
+        let msg;
+        try { msg = JSON.parse(evt.data); } catch { return; }
+
+        if (msg.type === "error") {
+          const text = msg.error || "绑定连接失败";
+          this.cb.onError?.(text);
+          if (!settled) {
+            settled = true;
+            reject(new Error(text));
+          }
+          return;
+        }
+        if (msg.type === "bound_joined") {
+          this.iceServers = msg.iceServers || [];
+          this.cb.onBoundJoined?.(msg);
+          if (!settled) {
+            settled = true;
+            resolve(msg);
+          }
+          return;
+        }
+        if (msg.type === "peer_online") {
+          this.iceServers = msg.iceServers || this.iceServers;
+          this.setupPeerConnection(this.iceServers);
+          this.cb.onPeerJoined?.(msg.deviceName || "Android 设备");
+          return;
+        }
+        if (msg.type === "signal" && msg.payload) {
+          if (msg.payload.type === "lan_offer") {
+            this.cb.onLanOffer?.(msg.payload);
+            return;
+          }
+          await this.handleSignal(msg.payload);
+          return;
+        }
+        if (msg.type === "peer_left") {
+          this.connected = false;
+          this.cb.onStatus?.(false, "等待手机上线...");
+          this.cb.onPeerLeft?.();
+        }
+      });
+
+      ws.addEventListener("error", () => {
+        if (!settled) {
+          settled = true;
+          reject(new Error("无法连接信令服务器"));
+        }
+      });
+
+      ws.addEventListener("close", () => {
+        this.stopHeartbeat();
+        if (!this.connected) {
+          this.cb.onStatus?.(false, "信令已断开");
+          if (ws === this.ws) {
+            this.cb.onHostDisconnected?.();
+          }
+        }
+      });
+    });
+  }
+
   requestWebRtc() {
-    if (this.ws?.readyState === WebSocket.OPEN && this.room) {
+    if (this.ws?.readyState === WebSocket.OPEN && (this.room || this.boundMode)) {
       this.ws.send(JSON.stringify({
         type: "signal",
-        room: this.room,
+        room: this.room || undefined,
         payload: { type: "request_webrtc" },
       }));
       this.cb.onStatus?.(false, "P2P 打洞中...");
@@ -556,6 +641,7 @@ export class RemoteClient {
     this.dc = null;
     this.pc = null;
     this.room = "";
+    this.boundMode = false;
     this.iceServers = [];
     this.incomingByTag.clear();
   }

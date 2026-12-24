@@ -57,6 +57,8 @@ fun TransferScreen(
     onStartRemote: (String) -> Unit,
     onStopRemote: () -> Unit,
     onScanQrClick: (preferLan: Boolean) -> Unit,
+    onReconnectBound: (preferLan: Boolean) -> Unit,
+    onUnbindPc: () -> Unit,
     onPickFiles: () -> Unit,
     onSendText: (String) -> Unit,
     onCancelTransfer: (String) -> Unit,
@@ -136,12 +138,44 @@ fun TransferScreen(
                         onClick = { onScanQrClick(mode == TransferMode.LAN) },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("扫码连接电脑（优先局域网直连）")
+                        Text(if (remoteState.isBound) "重新扫码绑定电脑" else "扫码绑定电脑（只需一次）")
                     }
                 }
             }
 
-            if (mode == TransferMode.LAN && remoteState.active) {
+            if (remoteState.isBound) {
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                "已绑定电脑：${remoteState.boundPcName ?: "Windows 浏览器"}",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                            Text(
+                                remoteState.error ?: remoteState.statusLabel,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(onClick = { onReconnectBound(mode == TransferMode.LAN) }) {
+                                    Text("一键连接电脑")
+                                }
+                                OutlinedButton(onClick = onUnbindPc) {
+                                    Text("解除绑定")
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (mode == TransferMode.LAN && remoteState.active) {
                 item {
                     Card(
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),

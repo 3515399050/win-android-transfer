@@ -24,8 +24,11 @@ data class IceServerDto(
 data class SignalEnvelope(
     val type: String,
     val room: String? = null,
+    val pairKey: String? = null,
     val role: String? = null,
     val deviceName: String? = null,
+    val peerDeviceName: String? = null,
+    val paired: Boolean? = null,
     val payload: JsonElement? = null,
     val iceServers: List<IceServerDto>? = null,
     val error: String? = null,
@@ -99,6 +102,13 @@ object RemoteProtocol {
             else -> "wss://$trimmed"
         }
         return if (base.endsWith("/ws", ignoreCase = true)) base else "$base/ws"
+    }
+
+    fun isValidPairKey(key: String): Boolean {
+        if (key.length !in 24..128) return false
+        return key.all { ch ->
+            ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' || ch == '-' || ch == '_'
+        }
     }
 
     fun buildShareRoomUrl(rawServerUrl: String, roomCode: String): String {

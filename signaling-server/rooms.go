@@ -11,10 +11,12 @@ import (
 )
 
 var (
-	ErrRoomNotFound = errors.New("room_not_found")
-	ErrRoomFull     = errors.New("room_full")
-	ErrTooManyRooms = errors.New("too_many_rooms")
-	ErrRateLimited  = errors.New("rate_limited")
+	ErrRoomNotFound  = errors.New("room_not_found")
+	ErrRoomFull      = errors.New("room_full")
+	ErrTooManyRooms  = errors.New("too_many_rooms")
+	ErrRateLimited   = errors.New("rate_limited")
+	ErrInvalidPair   = errors.New("invalid_pair_key")
+	ErrInvalidRole   = errors.New("invalid_role")
 )
 
 type PeerSender interface {
@@ -23,16 +25,25 @@ type PeerSender interface {
 }
 
 type Peer struct {
-	ID     string
-	Role   string // "host" or "guest"
-	Room   string
-	Sender PeerSender
+	ID         string
+	Role       string // "host", "guest", "pc", or "phone"
+	Room       string
+	BoundKey   string
+	DeviceName string
+	Sender     PeerSender
 }
 
 type Room struct {
 	Code       string
 	Host       *Peer
 	Guest      *Peer
+	LastActive time.Time
+}
+
+type BoundPair struct {
+	Key        string
+	PC         *Peer
+	Phone      *Peer
 	LastActive time.Time
 }
 
@@ -44,9 +55,12 @@ type failState struct {
 type RoomManager struct {
 	mu          sync.Mutex
 	rooms       map[string]*Room
+	boundPairs  map[string]*BoundPair
 	failures    map[string]*failState
 	maxRooms    int
+	maxBound    int
 	roomTTL     time.Duration
+	boundTTL    time.Duration
 	maxFailures int
 	lockout     time.Duration
 	nowFn       func() time.Time
@@ -61,13 +75,79 @@ func NewRoomManager(maxRooms int, roomTTL time.Duration) *RoomManager {
 	}
 	return &RoomManager{
 		rooms:       make(map[string]*Room),
+		boundPairs:  make(map[string]*BoundPair),
 		failures:    make(map[string]*failState),
 		maxRooms:    maxRooms,
+		maxBound:    1024,
 		roomTTL:     roomTTL,
+		boundTTL:    24 * time.Hour,
 		maxFailures: 5,
 		lockout:     15 * time.Second,
 		nowFn:       time.Now,
 	}
+}
+
+func IsValidPairKey(key string) bool {
+	if len(key) < 24 || len(key) > 128 {
+		return false
+	}
+	for i := 0; i < len(key); i++ {
+		ch := key[i]
+		ok := (ch >= 'a' && ch <= 'z') ||
+			(ch >= 'A' && ch <= 'Z') ||
+			(ch >= '0' && ch <= '9') ||
+			ch == '-' || ch == '_'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *RoomManager) JoinBound(key, role, deviceName string, peer *Peer) (other *Peer, replaced *Peer, err error) {
+	if !IsValidPairKey(key) {
+		return nil, nil, ErrInvalidPair
+	}
+	if role != "pc" && role != "phone" {
+		return nil, nil, ErrInvalidRole
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if peer.Room != "" || peer.BoundKey != "" {
+		m.leaveLocked(peer)
+	}
+	bp, ok := m.boundPairs[key]
+	if !ok {
+		if len(m.boundPairs) >= m.maxBound {
+			return nil, nil, ErrTooManyRooms
+		}
+		bp = &BoundPair{Key: key}
+		m.boundPairs[key] = bp
+	}
+
+	peer.Role = role
+	peer.BoundKey = key
+	peer.DeviceName = deviceName
+	bp.LastActive = m.nowFn()
+
+	if role == "pc" {
+		if bp.PC != nil && bp.PC != peer {
+			replaced = bp.PC
+			replaced.BoundKey = ""
+		}
+		bp.PC = peer
+		other = bp.Phone
+	} else {
+		if bp.Phone != nil && bp.Phone != peer {
+			replaced = bp.Phone
+			replaced.BoundKey = ""
+		}
+		bp.Phone = peer
+		other = bp.PC
+	}
+	return other, replaced, nil
 }
 
 func (m *RoomManager) CreateRoom(host *Peer) (string, error) {
@@ -132,6 +212,21 @@ func (m *RoomManager) TargetForSignal(sender *Peer) *Peer {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	if sender.BoundKey != "" {
+		bp, ok := m.boundPairs[sender.BoundKey]
+		if !ok {
+			return nil
+		}
+		bp.LastActive = m.nowFn()
+		if sender == bp.PC {
+			return bp.Phone
+		}
+		if sender == bp.Phone {
+			return bp.PC
+		}
+		return nil
+	}
+
 	room, ok := m.rooms[sender.Room]
 	if !ok {
 		return nil
@@ -153,6 +248,25 @@ func (m *RoomManager) Leave(peer *Peer) *Peer {
 }
 
 func (m *RoomManager) leaveLocked(peer *Peer) *Peer {
+	if peer.BoundKey != "" {
+		key := peer.BoundKey
+		peer.BoundKey = ""
+		bp, ok := m.boundPairs[key]
+		if !ok {
+			return nil
+		}
+		bp.LastActive = m.nowFn()
+		if peer == bp.PC {
+			bp.PC = nil
+			return bp.Phone
+		}
+		if peer == bp.Phone {
+			bp.Phone = nil
+			return bp.PC
+		}
+		return nil
+	}
+
 	if peer.Room == "" {
 		return nil
 	}
@@ -195,6 +309,11 @@ func (m *RoomManager) CleanupExpired(now time.Time) int {
 			}
 			delete(m.rooms, code)
 			removed++
+		}
+	}
+	for key, bp := range m.boundPairs {
+		if bp.PC == nil && bp.Phone == nil && now.Sub(bp.LastActive) > m.boundTTL {
+			delete(m.boundPairs, key)
 		}
 	}
 	for key, st := range m.failures {
@@ -245,12 +364,15 @@ func (m *RoomManager) generateCodeLocked() string {
 }
 
 type SignalMessage struct {
-	Type          string          `json:"type"`
-	Room          string          `json:"room,omitempty"`
-	Role          string          `json:"role,omitempty"`
-	DeviceName    string          `json:"deviceName,omitempty"`
-	Payload       json.RawMessage `json:"payload,omitempty"`
-	IceServers    []IceServer     `json:"iceServers,omitempty"`
-	Error         string          `json:"error,omitempty"`
-	RetryAfterSec int             `json:"retryAfterSec,omitempty"`
+	Type           string          `json:"type"`
+	Room           string          `json:"room,omitempty"`
+	PairKey        string          `json:"pairKey,omitempty"`
+	Role           string          `json:"role,omitempty"`
+	DeviceName     string          `json:"deviceName,omitempty"`
+	PeerDeviceName string          `json:"peerDeviceName,omitempty"`
+	Paired         bool            `json:"paired,omitempty"`
+	Payload        json.RawMessage `json:"payload,omitempty"`
+	IceServers     []IceServer     `json:"iceServers,omitempty"`
+	Error          string          `json:"error,omitempty"`
+	RetryAfterSec  int             `json:"retryAfterSec,omitempty"`
 }

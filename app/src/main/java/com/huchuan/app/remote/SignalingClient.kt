@@ -13,6 +13,8 @@ import java.util.concurrent.TimeUnit
 interface SignalingListener {
     fun onRoomCreated(roomCode: String, iceServers: List<IceServerDto>)
     fun onJoined(roomCode: String, iceServers: List<IceServerDto>) {}
+    fun onBoundJoined(paired: Boolean, peerDeviceName: String, iceServers: List<IceServerDto>) {}
+    fun onPeerOnline(deviceName: String, iceServers: List<IceServerDto>) {}
     fun onPeerJoined(deviceName: String)
     fun onSignal(payload: JsonElement)
     fun onPeerLeft()
@@ -48,6 +50,12 @@ class SignalingClient(
         }
     }
 
+    fun connectAndJoinBound(rawServerUrl: String, pairKey: String, deviceName: String) {
+        openSocket(rawServerUrl) {
+            SignalEnvelope(type = "join_bound", pairKey = pairKey, role = "phone", deviceName = deviceName)
+        }
+    }
+
     private fun openSocket(rawServerUrl: String, onOpenEnvelope: () -> SignalEnvelope) {
         close()
         val wsUrl = RemoteProtocol.normalizeServerWsUrl(rawServerUrl)
@@ -70,6 +78,15 @@ class SignalingClient(
                             roomCode = env.room.orEmpty(),
                             iceServers = env.iceServers.orEmpty(),
                         )
+                        "bound_joined" -> listener.onBoundJoined(
+                            paired = env.paired == true,
+                            peerDeviceName = env.peerDeviceName.orEmpty().ifBlank { "Windows 浏览器" },
+                            iceServers = env.iceServers.orEmpty(),
+                        )
+                        "peer_online" -> listener.onPeerOnline(
+                            deviceName = env.deviceName.orEmpty().ifBlank { "Windows 浏览器" },
+                            iceServers = env.iceServers.orEmpty(),
+                        )
                         "peer_joined" -> listener.onPeerJoined(env.deviceName.orEmpty().ifBlank { "Windows 浏览器" })
                         "signal" -> env.payload?.let { listener.onSignal(it) }
                         "peer_left" -> listener.onPeerLeft()
@@ -89,8 +106,14 @@ class SignalingClient(
         )
     }
 
-    fun sendSignal(roomCode: String, payload: JsonElement) {
-        sendEnvelope(SignalEnvelope(type = "signal", room = roomCode, payload = payload))
+    fun sendSignal(roomCode: String?, payload: JsonElement) {
+        sendEnvelope(
+            SignalEnvelope(
+                type = "signal",
+                room = roomCode?.takeIf { it.isNotBlank() },
+                payload = payload,
+            ),
+        )
     }
 
     fun leaveRoom() {

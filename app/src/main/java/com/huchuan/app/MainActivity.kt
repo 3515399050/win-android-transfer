@@ -61,6 +61,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         RemoteSessionManager.loadSavedServerUrl(this)
+        RemoteSessionManager.autoConnectIfBound(this, preferLan = true)
         requestNotificationPermissionIfNeeded()
         handleIncomingShareIntent(intent)
 
@@ -80,6 +81,8 @@ class MainActivity : ComponentActivity() {
                     onStartRemote = { url -> RemoteSessionManager.start(this, url) },
                     onStopRemote = { RemoteSessionManager.stop() },
                     onScanQrClick = { preferLan -> openQrScanner(preferLan) },
+                    onReconnectBound = { preferLan -> RemoteSessionManager.reconnectBound(this, preferLan) },
+                    onUnbindPc = { RemoteSessionManager.unbind(this) },
                     onPickFiles = { filePickerLauncher.launch(arrayOf("*/*")) },
                     onSendText = { text ->
                         errorBanner.value = null
@@ -118,6 +121,15 @@ class MainActivity : ComponentActivity() {
     private fun handleScannedQr(raw: String) {
         showQrScanner.value = false
         when (val parsed = QrScanParser.parse(raw)) {
+            is ScannedQrTarget.BindComputer -> {
+                errorBanner.value = null
+                RemoteSessionManager.bindByQr(
+                    context = this,
+                    rawServerUrl = parsed.serverUrl,
+                    pairKey = parsed.pairKey,
+                    preferLan = pendingScanPreferLan,
+                )
+            }
             is ScannedQrTarget.SignalingRoom -> {
                 errorBanner.value = null
                 RemoteSessionManager.joinByQr(

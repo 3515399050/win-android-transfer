@@ -9,7 +9,13 @@ import {
   statusText,
 } from "./helpers.js";
 import { RemoteClient } from "./remote.js";
-import { detectInitialMode, extractRoomFromSearch, filterSafeHttpUrls } from "./remote-protocol.js";
+import {
+  detectInitialMode,
+  extractRoomFromSearch,
+  filterSafeHttpUrls,
+  isValidPairKey,
+  makePairKey,
+} from "./remote-protocol.js";
 
 const state = {
   deviceName: "",
@@ -27,6 +33,32 @@ let mode = "lan";
 let remoteClient = null;
 let signalingAvailable = false;
 let qrReconnectTimer = null;
+let boundQrExpanded = false;
+
+const STORAGE_PAIR_KEY = "hc_pair_key";
+const STORAGE_BOUND_PHONE = "hc_bound_phone";
+
+function safeStorageGet(key) {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+
+function safeStorageSet(key, value) {
+  try { localStorage.setItem(key, value); } catch { /* ignore */ }
+}
+
+function safeStorageRemove(key) {
+  try { localStorage.removeItem(key); } catch { /* ignore */ }
+}
+
+function getOrCreatePairKey(forceNew = false) {
+  if (!forceNew) {
+    const existing = safeStorageGet(STORAGE_PAIR_KEY);
+    if (isValidPairKey(existing)) return existing;
+  }
+  const fresh = makePairKey();
+  safeStorageSet(STORAGE_PAIR_KEY, fresh);
+  return fresh;
+}
 
 const el = {
   pairView: document.getElementById("pair-view"),
@@ -36,13 +68,19 @@ const el = {
   pairHeading: document.getElementById("pair-heading"),
   pairDesc: document.getElementById("pair-desc"),
   pcQrPanel: document.getElementById("pc-qr-panel"),
-  pcQrFrame: document.querySelector(".qr-frame"),
+  boundSummary: document.getElementById("bound-summary"),
+  pcQrFrame: document.getElementById("pc-qr-frame") || document.querySelector(".qr-frame"),
   pcQrImg: document.getElementById("pc-qr-img"),
   pcQrStatus: document.getElementById("pc-qr-status"),
+  pcQrMetaText: document.getElementById("pc-qr-meta-text"),
+  pcQrRoomWrap: document.getElementById("pc-qr-room-wrap"),
   pcQrRoom: document.getElementById("pc-qr-room"),
+  toggleQrBtn: document.getElementById("toggle-qr-btn"),
   pcQrRefreshBtn: document.getElementById("pc-qr-refresh-btn"),
+  unbindBtn: document.getElementById("unbind-btn"),
   lanHandoffPanel: document.getElementById("lan-handoff-panel"),
   lanHandoffDesc: document.getElementById("lan-handoff-desc"),
+  handoffActions: document.getElementById("handoff-actions"),
   lanDirectLink: document.getElementById("lan-direct-link"),
   useWebRtcBtn: document.getElementById("use-webrtc-btn"),
   pairForm: document.getElementById("pair-form"),
@@ -142,8 +180,10 @@ function setMode(nextMode) {
   el.modeRemoteBtn.setAttribute("aria-selected", String(isRemote));
   el.modeRemoteBtn.textContent = signalingAvailable ? "扫码连接 / 跨网" : "跨网 P2P";
   if (isRemote && signalingAvailable) {
-    el.pairHeading.textContent = "扫码连接或输入房间码";
-    el.pairDesc.textContent = "手机 App 点击「扫码连接电脑」扫描二维码；同局域网自动直连高速传输，跨网自动走 P2P。";
+    el.pairHeading.textContent = safeStorageGet(STORAGE_BOUND_PHONE)
+      ? "等待已绑定手机上线"
+      : "扫码绑定电脑（仅需一次）";
+    el.pairDesc.textContent = "绑定一次后，以后打开本页无需输网址或配对码；同局域网自动直连高速传输，跨网自动走 P2P。";
     el.pcQrPanel.hidden = false;
   } else {
     el.pcQrPanel.hidden = true;
@@ -517,11 +557,24 @@ function createRemoteClient() {
         el.pcQrStatus.textContent = text;
       }
     },
+    onBoundJoined: (msg) => {
+      clearTimeout(qrReconnectTimer);
+      el.pcQrPanel.hidden = false;
+      el.pcQrFrame?.classList.remove("expired");
+      el.lanHandoffPanel.hidden = true;
+      const savedPhone = safeStorageGet(STORAGE_BOUND_PHONE);
+      if (msg?.paired && msg?.peerDeviceName) {
+        safeStorageSet(STORAGE_BOUND_PHONE, msg.peerDeviceName);
+      }
+      const phoneLabel = msg?.peerDeviceName || savedPhone;
+      renderBoundControls(phoneLabel, Boolean(msg?.paired));
+    },
     onHostRoomCreated: (roomCode) => {
       clearTimeout(qrReconnectTimer);
       el.pcQrPanel.hidden = false;
       el.pcQrFrame?.classList.remove("expired");
       el.lanHandoffPanel.hidden = true;
+      if (el.pcQrRoomWrap) el.pcQrRoomWrap.hidden = false;
       el.pcQrRoom.textContent = roomCode;
       el.pcQrStatus.textContent = "二维码有效，等待手机 App 扫码...";
       el.pcQrImg.src = `/api/qr?room=${encodeURIComponent(roomCode)}&t=${Date.now()}`;
@@ -530,17 +583,19 @@ function createRemoteClient() {
       if (paired || !signalingAvailable || mode !== "remote") return;
       el.pcQrFrame?.classList.add("expired");
       el.lanHandoffPanel.hidden = true;
-      el.pcQrStatus.textContent = "连接已断开，正在自动刷新二维码...";
+      el.pcQrStatus.textContent = "连接已断开，正在自动重连...";
       clearTimeout(qrReconnectTimer);
       qrReconnectTimer = setTimeout(() => {
         if (!paired && signalingAvailable && mode === "remote") {
-          startPcQrHost();
+          startBoundHost();
         }
       }, 1500);
     },
     onPeerJoined: (name) => {
       state.deviceName = name;
-      el.pcQrStatus.textContent = `${name} 已扫码，正在协商连接...`;
+      safeStorageSet(STORAGE_BOUND_PHONE, name);
+      renderBoundControls(name, true);
+      el.pcQrStatus.textContent = `${name} 已上线，正在协商连接...`;
     },
     onLanOffer: (payload) => handleLanOffer(payload),
     onChannelOpen: () => {
@@ -619,23 +674,66 @@ async function handleLanOffer(payload) {
     }
   }
   el.lanDirectLink.href = urls[0];
+  if (el.handoffActions) {
+    el.handoffActions.querySelectorAll(".extra-lan-link").forEach((node) => node.remove());
+    urls.slice(1, 3).forEach((extraUrl, idx) => {
+      const a = document.createElement("a");
+      a.className = "btn secondary small extra-lan-link";
+      a.href = extraUrl;
+      a.textContent = `备用地址 ${idx + 2}`;
+      el.handoffActions.insertBefore(a, el.useWebRtcBtn);
+    });
+  }
   el.lanHandoffDesc.textContent = `${deviceLabel} 已就绪（浏览器限制自动探测局域网时，可点击直连或改用跨网 P2P）：`;
   el.lanHandoffPanel.hidden = false;
   el.pcQrStatus.textContent = "请选择连接方式";
 }
 
-async function startPcQrHost() {
+function renderBoundControls(phoneLabel, isPeerOnline) {
+  const key = getOrCreatePairKey(false);
+  el.pcQrImg.src = `/api/bind-qr?key=${encodeURIComponent(key)}&t=${Date.now()}`;
+  if (el.pcQrRoomWrap) el.pcQrRoomWrap.hidden = true;
+  if (phoneLabel) {
+    el.pairHeading.textContent = isPeerOnline ? `已连接：${phoneLabel}` : "等待已绑定手机上线";
+    el.boundSummary.textContent = `已绑定设备：${phoneLabel}（打开手机 App 自动重连）`;
+    el.boundSummary.hidden = false;
+    el.toggleQrBtn.hidden = false;
+    el.unbindBtn.hidden = false;
+    el.toggleQrBtn.textContent = boundQrExpanded ? "隐藏二维码" : "显示绑定二维码";
+    el.pcQrFrame.hidden = !boundQrExpanded;
+    el.pcQrStatus.textContent = isPeerOnline
+      ? "正在获取手机局域网直连信息..."
+      : "打开手机 App 即可自动连接，无需扫码或输入配对码";
+  } else {
+    el.pairHeading.textContent = "扫码绑定电脑（仅需一次）";
+    el.boundSummary.hidden = true;
+    el.toggleQrBtn.hidden = true;
+    el.unbindBtn.hidden = true;
+    el.pcQrFrame.hidden = false;
+    el.pcQrStatus.textContent = "打开手机 App 点「扫码绑定电脑」扫一次即可";
+  }
+}
+
+async function startBoundHost(forceNewKey = false) {
   if (!signalingAvailable) return;
   clearTimeout(qrReconnectTimer);
   el.pairError.hidden = true;
   el.lanHandoffPanel.hidden = true;
-  el.pcQrFrame?.classList.add("expired");
-  el.pcQrStatus.textContent = "正在生成扫码连接二维码...";
+  if (forceNewKey) {
+    safeStorageRemove(STORAGE_BOUND_PHONE);
+    boundQrExpanded = true;
+  }
+  const key = getOrCreatePairKey(forceNewKey);
+  el.pcQrFrame?.classList.remove("expired");
+  el.pcQrImg.src = `/api/bind-qr?key=${encodeURIComponent(key)}&t=${Date.now()}`;
+  const savedPhone = safeStorageGet(STORAGE_BOUND_PHONE);
+  renderBoundControls(savedPhone, false);
+  el.pcQrStatus.textContent = savedPhone ? "正在连接云端信令..." : "正在建立绑定通道...";
   remoteClient = createRemoteClient();
   try {
-    await remoteClient.hostPairRoom();
+    await remoteClient.joinBound(key);
   } catch (err) {
-    const text = err?.message || "无法生成扫码二维码";
+    const text = err?.message || "无法连接信令服务器";
     el.pcQrStatus.textContent = text;
     el.pairError.textContent = text;
     el.pairError.hidden = false;
@@ -671,10 +769,21 @@ function bindEvents() {
   el.modeRemoteBtn.addEventListener("click", () => {
     setMode("remote");
     if (signalingAvailable && !paired && !extractRoomFromSearch(location.search)) {
-      startPcQrHost();
+      startBoundHost(false);
     }
   });
-  el.pcQrRefreshBtn.addEventListener("click", () => startPcQrHost());
+  el.toggleQrBtn?.addEventListener("click", () => {
+    boundQrExpanded = !boundQrExpanded;
+    el.pcQrFrame.hidden = !boundQrExpanded;
+    el.toggleQrBtn.textContent = boundQrExpanded ? "隐藏二维码" : "显示绑定二维码";
+  });
+  el.pcQrRefreshBtn.addEventListener("click", () => startBoundHost(true));
+  el.unbindBtn?.addEventListener("click", () => {
+    safeStorageRemove(STORAGE_BOUND_PHONE);
+    boundQrExpanded = true;
+    showToast("已解除绑定，请重新扫码");
+    startBoundHost(true);
+  });
   el.useWebRtcBtn.addEventListener("click", () => {
     el.lanHandoffPanel.hidden = true;
     el.pcQrStatus.textContent = "正在请求手机建立跨网 P2P 连接...";
@@ -782,7 +891,7 @@ async function init() {
       el.pinInput.value = roomFromUrl;
       await connectRemote(roomFromUrl);
     } else if (signalingAvailable) {
-      await startPcQrHost();
+      await startBoundHost(false);
     } else {
       el.pinInput.focus();
     }
