@@ -48,6 +48,7 @@ data class RemoteControlMessage(
 )
 
 object RemoteProtocol {
+    const val DEFAULT_SIGNALING_SERVER_URL = "http://8.137.99.122:8787"
     const val FRAME_HEADER_SIZE = 16
     const val CHUNK_SIZE = 16 * 1024
     const val HIGH_WATER_MARK = 1024 * 1024L

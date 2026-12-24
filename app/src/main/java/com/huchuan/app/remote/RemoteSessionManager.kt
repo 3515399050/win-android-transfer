@@ -13,7 +13,7 @@ import java.util.concurrent.atomic.AtomicLong
 data class RemoteUiState(
     val active: Boolean = false,
     val connected: Boolean = false,
-    val serverUrl: String = "",
+    val serverUrl: String = RemoteProtocol.DEFAULT_SIGNALING_SERVER_URL,
     val roomCode: String = "",
     val shareUrl: String = "",
     val peerName: String? = null,
@@ -41,7 +41,9 @@ object RemoteSessionManager {
 
     fun loadSavedServerUrl(context: Context): String {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val url = prefs.getString(KEY_SERVER_URL, "").orEmpty()
+        val url = prefs.getString(KEY_SERVER_URL, null)
+            ?.takeIf { it.isNotBlank() }
+            ?: RemoteProtocol.DEFAULT_SIGNALING_SERVER_URL
         _state.value = _state.value.copy(serverUrl = url)
         return url
     }

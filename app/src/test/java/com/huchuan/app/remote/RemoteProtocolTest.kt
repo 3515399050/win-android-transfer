@@ -42,5 +42,14 @@ class RemoteProtocolTest {
             "https://transfer.example.com/?room=123456",
             RemoteProtocol.buildShareRoomUrl("wss://transfer.example.com/ws", "123456"),
         )
+        assertEquals("http://8.137.99.122:8787", RemoteProtocol.DEFAULT_SIGNALING_SERVER_URL)
+        assertEquals(
+            "ws://8.137.99.122:8787/ws",
+            RemoteProtocol.normalizeServerWsUrl(RemoteProtocol.DEFAULT_SIGNALING_SERVER_URL),
+        )
+        assertEquals(
+            "http://8.137.99.122:8787/?room=123456",
+            RemoteProtocol.buildShareRoomUrl(RemoteProtocol.DEFAULT_SIGNALING_SERVER_URL, "123456"),
+        )
     }
 }

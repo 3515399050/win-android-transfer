@@ -66,7 +66,7 @@ fun RemoteConnectionCard(
                 onValueChange = { urlDraft = it },
                 enabled = !state.active,
                 label = { Text("信令服务器地址") },
-                placeholder = { Text("https://transfer.你的域名") },
+                placeholder = { Text("http://8.137.99.122:8787") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
