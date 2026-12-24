@@ -10,8 +10,8 @@ import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
-import io.ktor.client.statement.bodyAsBytes
 import io.ktor.client.statement.bodyAsText
+import io.ktor.client.statement.readBytes
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -190,7 +190,7 @@ class TransferServerTest {
             assertEquals(sha, res.headers["X-Sha256"])
             assertEquals("nosniff", res.headers["X-Content-Type-Options"])
             assertTrue(res.headers[HttpHeaders.ContentDisposition].orEmpty().contains("filename*=UTF-8''"))
-            assertArrayEquals(payload, res.bodyAsBytes())
+            assertArrayEquals(payload, res.readBytes())
 
             assertEquals(
                 HttpStatusCode.NotFound,
