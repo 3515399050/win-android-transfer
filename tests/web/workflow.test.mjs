@@ -31,3 +31,9 @@ test("signaling CI workflow runs Go tests and publishes GHCR image", () => {
   assert.ok(yml.includes("signaling-server/Dockerfile"));
   assert.ok(yml.includes("win-android-signaling:latest"));
 });
+
+test("AndroidManifest allows cleartext ws:// signaling for IP-only deployments", () => {
+  const manifestPath = path.resolve(__dirname, "../../app/src/main/AndroidManifest.xml");
+  const xml = fs.readFileSync(manifestPath, "utf8");
+  assert.ok(xml.includes('android:usesCleartextTraffic="true"'));
+});
