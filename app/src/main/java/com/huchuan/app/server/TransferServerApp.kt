@@ -66,6 +66,8 @@ fun Application.configureTransferServer(
         get("/styles.css") { serveAsset(call, assetProvider, "styles.css") }
         get("/app.js") { serveAsset(call, assetProvider, "app.js") }
         get("/helpers.js") { serveAsset(call, assetProvider, "helpers.js") }
+        get("/remote.js") { serveAsset(call, assetProvider, "remote.js") }
+        get("/remote-protocol.js") { serveAsset(call, assetProvider, "remote-protocol.js") }
         get("/favicon.ico") { call.respond(HttpStatusCode.NoContent) }
 
         post("/api/pair") {

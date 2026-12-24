@@ -112,7 +112,7 @@ export function createMockTransferServer({
     const url = new URL(req.url || "/", "http://127.0.0.1");
     const pathname = url.pathname;
 
-    if (req.method === "GET" && ["/", "/styles.css", "/app.js", "/helpers.js"].includes(pathname)) {
+    if (req.method === "GET" && ["/", "/styles.css", "/app.js", "/helpers.js", "/remote.js", "/remote-protocol.js"].includes(pathname)) {
       const fileName = pathname === "/" ? "index.html" : pathname.slice(1);
       const filePath = path.join(WEB_ROOT, fileName);
       if (!fs.existsSync(filePath)) return sendJson(res, 404, { error: "资源不存在" });

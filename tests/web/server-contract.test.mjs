@@ -36,7 +36,7 @@ test("static assets, auth lockout, messages, upload, download, and cancel work e
   });
 
   try {
-    for (const p of ["/", "/styles.css", "/helpers.js", "/app.js"]) {
+    for (const p of ["/", "/styles.css", "/helpers.js", "/remote-protocol.js", "/remote.js", "/app.js"]) {
       const r = await fetch(`${baseUrl}${p}`);
       assert.equal(r.status, 200);
       assert.equal(r.headers.get("x-content-type-options"), "nosniff");

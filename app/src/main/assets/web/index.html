@@ -23,10 +23,14 @@
 
   <main class="container">
     <section id="pair-view" class="card pair-card" aria-labelledby="pair-heading">
+      <div class="mode-tabs" role="tablist" aria-label="连接模式">
+        <button type="button" class="mode-tab active" id="mode-lan-btn" role="tab" aria-selected="true">局域网直连</button>
+        <button type="button" class="mode-tab" id="mode-remote-btn" role="tab" aria-selected="false">跨网 P2P</button>
+      </div>
       <h2 id="pair-heading">输入手机上的 6 位配对码</h2>
-      <p class="muted">与手机连接同一 Wi-Fi 或热点后，输入 App 上显示的配对码建立本次会话。</p>
+      <p id="pair-desc" class="muted">与手机连接同一 Wi-Fi 或热点后，输入 App 上显示的配对码建立本次会话。</p>
       <form id="pair-form" class="pair-form" novalidate>
-        <label for="pin-input" class="visually-hidden">6 位数字配对码</label>
+        <label for="pin-input" class="visually-hidden">6 位数字代码</label>
         <input
           id="pin-input"
           name="code"

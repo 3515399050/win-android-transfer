@@ -181,6 +181,33 @@ body {
   text-align: center;
 }
 
+.mode-tabs {
+  display: inline-flex;
+  padding: 4px;
+  gap: 4px;
+  border-radius: 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  margin-bottom: 16px;
+}
+
+.mode-tab {
+  border: 0;
+  border-radius: 7px;
+  padding: 6px 14px;
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 600;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.mode-tab.active {
+  background: var(--brand);
+  color: var(--brand-contrast);
+}
+
 .pair-form {
   display: flex;
   gap: 10px;

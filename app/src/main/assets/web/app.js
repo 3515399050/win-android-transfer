@@ -8,6 +8,8 @@ import {
   makeTransferId,
   statusText,
 } from "./helpers.js";
+import { RemoteClient } from "./remote.js";
+import { detectInitialMode, extractRoomFromSearch } from "./remote-protocol.js";
 
 const state = {
   deviceName: "",
@@ -21,10 +23,16 @@ let ws = null;
 let reconnectTimer = null;
 let toastTimer = null;
 let paired = false;
+let mode = "lan";
+let remoteClient = null;
 
 const el = {
   pairView: document.getElementById("pair-view"),
   appView: document.getElementById("app-view"),
+  modeLanBtn: document.getElementById("mode-lan-btn"),
+  modeRemoteBtn: document.getElementById("mode-remote-btn"),
+  pairHeading: document.getElementById("pair-heading"),
+  pairDesc: document.getElementById("pair-desc"),
   pairForm: document.getElementById("pair-form"),
   pinInput: document.getElementById("pin-input"),
   pairSubmit: document.getElementById("pair-submit"),
@@ -113,12 +121,33 @@ function renderMessages() {
   }
 }
 
+function setMode(nextMode) {
+  mode = nextMode === "remote" ? "remote" : "lan";
+  const isRemote = mode === "remote";
+  el.modeLanBtn.classList.toggle("active", !isRemote);
+  el.modeLanBtn.setAttribute("aria-selected", String(!isRemote));
+  el.modeRemoteBtn.classList.toggle("active", isRemote);
+  el.modeRemoteBtn.setAttribute("aria-selected", String(isRemote));
+  el.pairHeading.textContent = isRemote ? "输入手机上的 6 位房间码" : "输入手机上的 6 位配对码";
+  el.pairDesc.textContent = isRemote
+    ? "通过信令服务器握手后建立 WebRTC P2P 直连，文件不经过云服务器带宽。"
+    : "与手机连接同一 Wi-Fi 或热点后，输入 App 上显示的配对码建立本次会话。";
+  el.pairError.hidden = true;
+}
+
+function getFileDownloadHref(file) {
+  if (mode === "remote") {
+    return file.downloadUrl || remoteClient?.getDownloadUrl(file.id) || null;
+  }
+  return file.status !== "CANCELLED" ? `/api/files/${encodeURIComponent(file.id)}/download` : null;
+}
+
 function renderFiles() {
   el.fileList.replaceChildren();
   const items = state.files.slice().reverse();
   el.fileEmpty.hidden = items.length > 0;
 
-  const downloadable = items.filter((f) => f.direction === "PHONE_TO_PC" && f.status !== "CANCELLED");
+  const downloadable = items.filter((f) => f.direction === "PHONE_TO_PC" && Boolean(getFileDownloadHref(f)));
   el.downloadAllBtn.disabled = downloadable.length === 0;
 
   for (const file of items) {
@@ -174,10 +203,11 @@ function renderFiles() {
 
     const actions = document.createElement("div");
     actions.className = "item-actions";
-    if (file.direction === "PHONE_TO_PC" && file.status !== "CANCELLED") {
+    const downloadHref = file.direction === "PHONE_TO_PC" ? getFileDownloadHref(file) : null;
+    if (downloadHref) {
       const dlBtn = document.createElement("a");
       dlBtn.className = "btn primary small";
-      dlBtn.href = `/api/files/${encodeURIComponent(file.id)}/download`;
+      dlBtn.href = downloadHref;
       dlBtn.download = file.name;
       dlBtn.textContent = "下载";
       actions.append(dlBtn);
@@ -305,8 +335,10 @@ function connectWebSocket() {
 }
 
 function triggerBrowserDownload(file) {
+  const href = getFileDownloadHref(file);
+  if (!href) return;
   const link = document.createElement("a");
-  link.href = `/api/files/${encodeURIComponent(file.id)}/download`;
+  link.href = href;
   link.download = file.name;
   document.body.append(link);
   link.click();
@@ -314,7 +346,7 @@ function triggerBrowserDownload(file) {
 }
 
 function downloadAll() {
-  const list = state.files.filter((f) => f.direction === "PHONE_TO_PC" && f.status !== "CANCELLED");
+  const list = state.files.filter((f) => f.direction === "PHONE_TO_PC" && Boolean(getFileDownloadHref(f)));
   list.forEach((file, idx) => {
     setTimeout(() => triggerBrowserDownload(file), idx * 300);
   });
@@ -324,6 +356,11 @@ function downloadAll() {
 }
 
 async function cancelTransfer(id) {
+  if (mode === "remote") {
+    remoteClient?.cancelTransfer(id);
+    showToast("已取消传输");
+    return;
+  }
   const xhr = activeUploads.get(id);
   if (xhr) {
     xhr.abort();
@@ -337,7 +374,16 @@ async function cancelTransfer(id) {
 async function uploadFiles(fileList) {
   const files = Array.from(fileList || []);
   for (const file of files) {
-    await uploadSingleFile(file);
+    if (mode === "remote") {
+      try {
+        await remoteClient.sendFile(file);
+        showToast(`已发送：${file.name}`);
+      } catch (err) {
+        showToast(err?.message || "发送失败");
+      }
+    } else {
+      await uploadSingleFile(file);
+    }
   }
 }
 
@@ -436,16 +482,71 @@ async function uploadSingleFile(file) {
   });
 }
 
+async function connectRemote(roomCode) {
+  el.pairSubmit.disabled = true;
+  el.pairError.hidden = true;
+  remoteClient = new RemoteClient({
+    onStatus: (online, label) => setConnectionUi(online, label),
+    onError: (text) => {
+      el.pairError.textContent = text;
+      el.pairError.hidden = false;
+    },
+    onChannelOpen: () => {
+      setPairedView(true);
+      showToast("P2P 通道已建立");
+    },
+    onPeerHello: (name) => {
+      state.deviceName = name;
+      el.deviceSubtitle.textContent = `跨网已连接：${name}`;
+    },
+    onPeerLeft: () => showToast("手机已离开房间"),
+    onEvent: (payload) => {
+      const next = applyWsEvent(state, payload);
+      state.messages = next.messages;
+      state.files = next.files;
+      renderAll();
+      if (payload.type === "completed" && payload.file?.direction === "PHONE_TO_PC") {
+        if (el.autoDownloadToggle.checked && !autoDownloadedIds.has(payload.file.id)) {
+          autoDownloadedIds.add(payload.file.id);
+          triggerBrowserDownload(payload.file);
+        }
+        showToast(`已接收：${payload.file.name}`);
+      } else if (payload.type === "message" && payload.message?.direction === "PHONE_TO_PC") {
+        showToast("收到来自手机的新文本");
+      }
+    },
+  });
+  try {
+    await remoteClient.connect(roomCode);
+    setPairedView(true);
+    return true;
+  } catch (err) {
+    el.pairError.textContent = err?.message || "无法连接跨网房间";
+    el.pairError.hidden = false;
+    setPairedView(false);
+    return false;
+  } finally {
+    el.pairSubmit.disabled = false;
+  }
+}
+
 function bindEvents() {
+  el.modeLanBtn.addEventListener("click", () => setMode("lan"));
+  el.modeRemoteBtn.addEventListener("click", () => setMode("remote"));
+
   el.pairForm.addEventListener("submit", (e) => {
     e.preventDefault();
     const code = el.pinInput.value.replace(/\D/g, "");
     if (code.length !== 6) {
-      el.pairError.textContent = "请输入 6 位数字配对码";
+      el.pairError.textContent = mode === "remote" ? "请输入 6 位数字房间码" : "请输入 6 位数字配对码";
       el.pairError.hidden = false;
       return;
     }
-    pair({ code });
+    if (mode === "remote") {
+      connectRemote(code);
+    } else {
+      pair({ code });
+    }
   });
 
   el.pickFilesBtn.addEventListener("click", () => el.fileInput.click());
@@ -478,6 +579,12 @@ function bindEvents() {
     e.preventDefault();
     const content = el.msgInput.value.trim();
     if (!content) return;
+    if (mode === "remote") {
+      remoteClient?.sendMessage(content);
+      el.msgInput.value = "";
+      showToast("文本已发送");
+      return;
+    }
     const res = await fetch("/api/messages", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -508,6 +615,27 @@ function bindEvents() {
 
 async function init() {
   bindEvents();
+  const roomFromUrl = extractRoomFromSearch(location.search);
+  let healthOk = false;
+  if (!roomFromUrl) {
+    healthOk = await fetch("/healthz", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => Boolean(d?.ok))
+      .catch(() => false);
+  }
+  const initialMode = detectInitialMode(location.search, healthOk);
+  setMode(initialMode);
+
+  if (initialMode === "remote") {
+    if (roomFromUrl) {
+      el.pinInput.value = roomFromUrl;
+      await connectRemote(roomFromUrl);
+    } else {
+      el.pinInput.focus();
+    }
+    return;
+  }
+
   const urlToken = extractTokenFromSearch(location.search);
   if (urlToken) {
     history.replaceState({}, "", "/");
